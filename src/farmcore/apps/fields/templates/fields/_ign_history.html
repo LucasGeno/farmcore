@@ -1,0 +1,39 @@
+{#- Offline IGN RPG parcel history for a seeded demo parcel (`panel.ign_history`).
+    Rendered inside `fields/_panel.html` next to the soil context. -#}
+{% if panel.ign_history %}
+{%- set h = panel.ign_history %}
+<section class="rounded-xl border border-line bg-surface p-4" data-ign-history>
+  <details>
+    <summary class="min-h-[44px] cursor-pointer font-semibold">Demo parcel history</summary>
+    <p class="text-sm text-muted">
+      Historical IGN RPG outlines compared with the {{ h.reference_year }} demo outline. Candidate IDs refer to their listed year.
+    </p>
+    <ul class="flex flex-col gap-2">
+    {%- for y in h.years %}
+      <li class="text-sm">
+        <span class="font-semibold">{{ y.year }}</span>
+        {%- if y.kind == "unchanged" %}
+        <span> — 100% overlap at comparison precision.</span>
+        {%- elif y.kind == "changed" %}
+        <span> — Different outline.</span>
+        {%- elif y.kind == "multiple" %}
+        <span> — {{ y.candidates|length }} candidates overlap the {{ h.reference_year }} outline.</span>
+        {%- elif y.kind == "none" %}
+        <span class="text-muted"> — No candidate reached 1% overlap.</span>
+        {%- endif %}
+        {%- for c in y.candidates %}
+        <span class="block pl-4 text-muted">
+          Candidate {{ c.id }} · overlap {{ "%.1f"|format(c.iou * 100) }}% ·
+          covers {{ "%.1f"|format(c.current_coverage * 100) }}% of the {{ h.reference_year }} outline
+        </span>
+        {%- endfor %}
+      </li>
+    {%- endfor %}
+    </ul>
+    <p class="text-sm text-muted">Overlap is intersection divided by union. It describes geometry.
+      <a href="https://geoservices.ign.fr/rpg" class="font-semibold text-brand-700">IGN Registre Parcellaire Graphique</a>
+      · <a href="https://www.etalab.gouv.fr/licence-ouverte-open-licence/" class="font-semibold text-brand-700">Licence Ouverte 2.0</a> · © IGN
+    </p>
+  </details>
+</section>
+{% endif %}

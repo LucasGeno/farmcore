@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 from sqlalchemy import select
 
-from farmcore.apps.fields import demo_soil, field_id, seasons
+from farmcore.apps.fields import demo_ign_history, demo_parcel, demo_soil, field_id, seasons
 from farmcore.apps.fields.service import (
     NOT_ADVISED_LABEL,
     parcels_feature_collection,
@@ -194,6 +194,8 @@ def _panel(request: Request, repo: Repo, parcel: Parcel | None, note: str | None
             "sections": panel_sections(request, "farm"),
             "note": note,
         }
+    settings: Settings = request.app.state.settings
+    ign_key = demo_parcel.demo_ign_key(repo, parcel, settings)
     return {
         "kind": "parcel",
         "parcel": {
@@ -207,7 +209,11 @@ def _panel(request: Request, repo: Repo, parcel: Parcel | None, note: str | None
         "sections": panel_sections(request, "parcel", parcel.id),
         "close_url": resolved_url(request, "/fields/"),
         "note": note,
-        "topsoil": demo_soil.topsoil_for(repo, parcel, request.app.state.settings),
+        "topsoil": demo_soil.topsoil_for(settings.data_dir, ign_key) if ign_key else None,
+        "soil_profile": demo_soil.soil_profile_for(settings.data_dir, ign_key) if ign_key else None,
+        "ign_history": demo_ign_history.history_for(settings.data_dir, ign_key)
+        if ign_key
+        else None,
     }
 
 

@@ -58,7 +58,7 @@
     {%- for s in panel.sections %}
     {{ fragment_slot(s.slot_id, s.label, s.url) }}
     {%- else %}
-    {% if not panel.topsoil %}
+    {% if not (panel.topsoil or panel.soil_profile or panel.ign_history) %}
     <p class="text-[14px] text-muted">No app adds facts here yet.</p>
     {% endif %}
     {%- endfor %}
@@ -80,6 +80,8 @@
       </p>
     </section>
     {% endif %}
+    {% if panel.soil_profile %}{% include "fields/_soil_profile.html" %}{% endif %}
+    {% if panel.ign_history %}{% include "fields/_ign_history.html" %}{% endif %}
   </div>
   </div>
 </div>
