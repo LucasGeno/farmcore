@@ -1,0 +1,12 @@
+{"schema_version": 1, "reference_year": 2024, "parcels": {
+    "4125606": {"2022":[{"id":"4137996","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}],"2023":[{"id":"4125606","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}]},
+    "4878169": {"2022":[{"id":"4893588","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}],"2023":[{"id":"4878169","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}]},
+    "10504930": {"2022":[{"id":"378829","iou":0.996353,"current_coverage":1.0,"candidate_coverage":0.996353}],"2023":[{"id":"378168","iou":0.996353,"current_coverage":1.0,"candidate_coverage":0.996353}]},
+    "10504310": {"2022":[{"id":"7710843","iou":0.871467,"current_coverage":0.985842,"candidate_coverage":0.882513}],"2023":[{"id":"4156672","iou":0.877178,"current_coverage":0.985791,"candidate_coverage":0.88841}]},
+    "7667962": {"2022":[{"id":"7690586","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}],"2023":[{"id":"7667962","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}]},
+    "5393798": {"2022":[{"id":"7133901","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}],"2023":[{"id":"5393798","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}]},
+    "3814268": {"2022":[{"id":"7879185","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}],"2023":[{"id":"3814268","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}]},
+    "10518933": {"2022":[{"id":"5495297","iou":0.874116,"current_coverage":0.904091,"candidate_coverage":0.963457}],"2023":[{"id":"6439591","iou":0.875259,"current_coverage":0.904406,"candidate_coverage":0.964487}]},
+    "10508590": {"2022":[{"id":"1701626","iou":0.999998,"current_coverage":1.0,"candidate_coverage":0.999999}],"2023":[{"id":"1401229","iou":0.55118,"current_coverage":0.55118,"candidate_coverage":1.0},{"id":"4336411","iou":0.44882,"current_coverage":0.44882,"candidate_coverage":1.0}]},
+    "1912156": {"2022":[{"id":"1919156","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}],"2023":[{"id":"1912156","iou":1.0,"current_coverage":1.0,"candidate_coverage":1.0}]}
+}}
