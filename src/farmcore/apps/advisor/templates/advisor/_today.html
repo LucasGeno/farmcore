@@ -57,8 +57,8 @@
   <div class="grid grid-cols-1 gap-5 lg:grid-cols-2 [&>*]:min-w-0">
     {% if act %}
     <div class="rounded-xl border border-line bg-surface px-4 pt-3 {{ 'lg:col-span-2' if not protected }}">
-      <h3 class="flex items-center justify-between gap-2 text-[13px] font-semibold uppercase tracking-wider text-muted">
-        <span class="inline-flex items-center gap-1.5">Needs a spray{{ validation_badge("advisor.spray") }}</span><span class="tabular-nums">{{ act|length }}</span>
+      <h3 class="flex items-center justify-between gap-2 text-[13px] font-semibold text-muted">
+        <span class="inline-flex items-center gap-1.5"><span class="uppercase tracking-wider">Needs a spray</span>{{ validation_badge("advisor.spray") }}</span><span class="tabular-nums">{{ act|length }}</span>
       </h3>
       {# Phone: the first 3, the rest behind "Show all" so Weather and Activity stay in reach. #}
       <ul class="mt-1 {{ 'lg:grid lg:grid-cols-2 lg:gap-x-6' if not protected }}">{% for r in act %}{{ parcel_row(r, "fc-more hidden lg:block" if loop.index > 3 else "", hero.decision) }}{% endfor %}</ul>
@@ -72,8 +72,8 @@
     {% endif %}
     {% if protected %}
     <details class="group rounded-xl border border-line bg-surface px-4 pt-3" open>
-      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between text-[13px] font-semibold uppercase tracking-wider text-muted">
-        <span class="inline-flex items-center gap-1.5">Protected{{ validation_badge("advisor.spray") }}</span><span class="flex items-center gap-1 tabular-nums">{{ protected|length }}{{ icon("chevron-down", "h-4 w-4 transition-transform group-open:rotate-180") }}</span>
+      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-muted">
+        <span class="inline-flex items-center gap-1.5"><span class="uppercase tracking-wider">Protected</span>{{ validation_badge("advisor.spray") }}</span><span class="flex items-center gap-1 tabular-nums">{{ protected|length }}{{ icon("chevron-down", "h-4 w-4 transition-transform group-open:rotate-180") }}</span>
       </summary>
       <ul class="mt-1">{% for r in protected %}{{ parcel_row(r, "", "protected") }}{% endfor %}</ul>
     </details>

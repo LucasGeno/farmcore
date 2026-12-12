@@ -27,8 +27,8 @@
 <section id="by-decision" aria-label="Parcels by decision" class="mt-5 flex flex-col gap-4">
   {% for s in hero.sections %}
   <div id="section-{{ s.decision }}" data-section="{{ s.decision }}" class="rounded-xl border border-line bg-surface">
-    <h2 class="flex items-center justify-between gap-2 px-4 pt-3 text-[13px] font-semibold uppercase tracking-wider text-muted">
-      <span class="inline-flex items-center gap-1.5">{{ icon(s.decision, "h-4 w-4") }}{{ s.title }}{% if s.rows|selectattr("has_advice")|list %}{{ validation_badge("advisor.spray") }}{% endif %}</span>
+    <h2 class="flex items-center justify-between gap-2 px-4 pt-3 text-[13px] font-semibold text-muted">
+      <span class="inline-flex items-center gap-1.5">{{ icon(s.decision, "h-4 w-4") }}<span class="uppercase tracking-wider">{{ s.title }}</span>{% if s.rows|selectattr("has_advice")|list %}{{ validation_badge("advisor.spray") }}{% endif %}</span>
       <span class="tabular-nums">{{ s.rows|length }}</span>
     </h2>
     <ul class="mt-1 divide-y divide-line">
