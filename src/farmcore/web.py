@@ -17,7 +17,7 @@ from jinja2 import ChoiceLoader, FileSystemLoader, pass_context
 from jinja2.runtime import Context
 from starlette.responses import HTMLResponse
 
-from farmcore.core.model_spec import KindValidation, kind_validation
+from farmcore.core.model_spec import VALIDATION_LEVELS, KindValidation, kind_validation
 from farmcore.core.nav import active_path, build_nav
 from farmcore.core.navigation import map_read_url as _map_read_url
 from farmcore.core.navigation import resolved_url
@@ -106,6 +106,15 @@ def model_validation(context: Context, kind: str) -> KindValidation | None:
     return kind_validation(manifests, kind)
 
 
+def validation_label(level: str) -> str:
+    """The display label for a validation level key, falling back to the key itself.
+
+    The badge derives its words from the level rather than a stored `label`, so a result stamped
+    before a label changed still shows the current wording.
+    """
+    return VALIDATION_LEVELS.get(level, level)
+
+
 templates = Jinja2Templates(directory=template_dirs()[0])
 templates.env.loader = ChoiceLoader([FileSystemLoader(d) for d in template_dirs()])
 templates.env.filters["local"] = local
@@ -113,6 +122,7 @@ templates.env.globals["farm_url"] = farm_url
 templates.env.globals["map_read_url"] = map_read_url
 templates.env.globals["resolved_farm_url"] = resolved_farm_url
 templates.env.globals["model_validation"] = model_validation
+templates.env.globals["validation_label"] = validation_label
 
 
 def operator_authenticated(request: Request) -> bool:

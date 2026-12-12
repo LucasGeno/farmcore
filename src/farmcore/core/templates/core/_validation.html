@@ -9,8 +9,8 @@
 {%- set v = model_validation(kind) -%}
 {%- if v -%}
 {%- set level = stored.level if stored else v.validation.level -%}
-{%- set label = stored.label if stored else v.validation.label -%}
+{%- set label = validation_label(level) -%}
 {%- set tag = "a" if link else "span" -%}
-<{{ tag }}{% if link %} href="/models?kind={{ kind }}"{% endif %} data-validation="{{ level }}" data-kind="{{ kind }}" title="Model validation: {{ label }}" class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-xs font-semibold text-muted">{{ icon("info", "h-3.5 w-3.5") }}{{ label }}</{{ tag }}>
+<{{ tag }}{% if link %} href="/models?kind={{ kind }}"{% endif %} data-validation="{{ level }}" data-kind="{{ kind }}" title="Model validation: {{ label }}" class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-xs font-semibold text-muted">{{ icon("info", "h-3.5 w-3.5") }}{% if level == "unvalidated" %}<span class="sr-only">The model behind this advice has not been checked against field results yet.</span>{% endif %}{{ label }}</{{ tag }}>
 {%- endif -%}
 {%- endmacro %}

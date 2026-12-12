@@ -27,7 +27,7 @@ from farmcore.core.manifest import AssessmentKind, import_string
 
 # M2 validation levels, weakest first. Every level above `unvalidated` must say what backs it.
 VALIDATION_LEVELS: dict[str, str] = {
-    "unvalidated": "Unvalidated",
+    "unvalidated": "Not field-tested",
     "literature-evaluated": "Literature-evaluated",
     "locally-evaluated": "Locally evaluated",
     "official-service": "Used by an official service",

@@ -364,7 +364,7 @@ def test_the_parcel_card_shows_the_rossi_infections_beside_an_unchanged_decision
     # stored spray decision's models do not include it.
     assert 'href="/models/advisor.downy_rossi"' in section
     about = html.unescape(client.get("/models/advisor.downy_rossi").text)
-    assert "Rossi et al. 2008" in about and "Unvalidated" in about
+    assert "Rossi et al. 2008" in about and "Not field-tested" in about
     assert 'data-model-spec="advisor.downy_rossi"' in client.get("/models").text
     assert "advisor.downy_rossi" not in client.get("/models?kind=advisor.spray").text
     expected = [c.infection.isoformat() for c in rossi.run(obs, START, now).infections]
