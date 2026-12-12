@@ -170,16 +170,16 @@ _NAV_LEVEL = {"any": 0, "member": 1, "owner": 2}
 
 def _nav_level(principal, farm_id: int | None, operator: bool) -> int:
     """The viewer's access level (0..2) for nav gating: the installation operator or a farm
-    owner = 2, an active farm member = 1, anyone else (the anonymous demo visitor) = 0."""
+    owner = 2, an active member of the selected farm = 1, anyone else (the anonymous demo
+    visitor, or a member of another farm only) = 0."""
     if operator:
         return 2
     if principal is None:
         return 0
-    if principal.memberships.get(farm_id) == "owner":
+    role = principal.memberships.get(farm_id)
+    if role == "owner":
         return 2
-    if principal.memberships:
-        return 1
-    return 0
+    return 1 if role else 0
 
 
 def nav_access_level(request: Request) -> int:

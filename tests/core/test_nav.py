@@ -218,3 +218,17 @@ def test_admin_apps_page_keeps_member_only_tile_links(settings, session_factory)
         page = c.get("/apps").text
     assert "/review/recommendations/" in page
     assert 'href="/review/"' in page
+
+
+def test_a_member_of_another_farm_gets_no_member_links_here(settings, session_factory) -> None:
+    from farmcore.core.identity import Principal
+
+    app, farm_id = _demo_app(settings, session_factory)
+    request = Request(
+        {"type": "http", "method": "GET", "path": "/today/", "headers": [], "app": app}
+    )
+    request.state.principal = Principal(1, "farmer", "session", "csrf", {farm_id + 1: "owner"})
+    request.state.selected_farm_id = farm_id
+    html = web.render(request, "core/base.html").body.decode()
+    for path in ("/planning/", "/review/", "/share/"):
+        assert f'href="{path}"' not in html
