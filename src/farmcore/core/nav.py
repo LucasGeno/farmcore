@@ -27,7 +27,9 @@ def _items(manifests: Iterable[Manifest]) -> list[NavItem]:
     for m in manifests:
         if m.nav is not None:
             label, path = m.nav
-            items.append(NavItem(label, path, m.nav_group, m.nav_order, m.nav_icon))
+            items.append(
+                NavItem(label, path, m.nav_group, m.nav_order, m.nav_icon, access=m.nav_access)
+            )
         for item in m.extra_nav:
             # Core's phone bottom-nav shortcuts to an app's page only render while that app is
             # visible (switching it off removes the shortcut, so no dead link).

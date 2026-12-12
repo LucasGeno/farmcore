@@ -165,6 +165,53 @@ def render_needs_app(
     )
 
 
+_NAV_LEVEL = {"any": 0, "member": 1, "owner": 2}
+
+
+def _nav_level(principal, farm_id: int | None, operator: bool) -> int:
+    """The viewer's access level (0..2) for nav gating: the installation operator or a farm
+    owner = 2, an active farm member = 1, anyone else (the anonymous demo visitor) = 0."""
+    if operator:
+        return 2
+    if principal is None:
+        return 0
+    if principal.memberships.get(farm_id) == "owner":
+        return 2
+    if principal.memberships:
+        return 1
+    return 0
+
+
+def nav_access_level(request: Request) -> int:
+    """The highest nav_access level the current viewer may open (0..2): for the shell nav and the
+    Apps page tiles. `is_admin` callers still skip filtering so admin-only links survive."""
+    from farmcore.core.identity import principal_for
+
+    return _nav_level(
+        principal_for(request),
+        getattr(request.state, "selected_farm_id", None),
+        operator_authenticated(request),
+    )
+
+
+def nav_link_openable(path: str, access: str, level: int, *, admin: bool) -> bool:
+    """Whether a nav link (a sidebar entry or an Apps tile) renders for this viewer."""
+    if admin:
+        return True
+    if path.rstrip("/") == "/chat":  # the operator's audit page is admin-only
+        return False
+    return _NAV_LEVEL[access] <= level
+
+
+def _nav_visible(item, principal, level: int) -> bool:
+    """Whether a sidebar `item` renders for this viewer. A signed-in member's browser is refused
+    `/apps` at the HTTP boundary (privacy.py), so that link hides for members but not for the
+    anonymous demo visitor, who may open the grid read-only."""
+    if principal is not None and item.path.rstrip("/") == "/apps":
+        return False
+    return nav_link_openable(item.path, item.access, level, admin=False)
+
+
 def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     """Render a template with the shell context: `manifests` (the visible apps: loaded and not
     switched off), `is_admin`, `expert`, and the grouped `nav` with the item matching the current
@@ -176,17 +223,10 @@ def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     manifests = visible_manifests(request)
     admin = is_admin(request)
     nav = build_nav(manifests, is_admin=admin)
-    if principal and not admin:
+    if not admin:
+        level = _nav_level(principal, farm_id, operator_authenticated(request))
         nav = {
-            group: [
-                item
-                for item in items
-                if item.path.rstrip("/") not in {"/chat", "/apps", "/demo"}
-                and (
-                    item.path.rstrip("/") != "/share"
-                    or principal.memberships.get(farm_id) == "owner"
-                )
-            ]
+            group: [item for item in items if _nav_visible(item, principal, level)]
             for group, items in nav.items()
         }
     path = request.url.path
