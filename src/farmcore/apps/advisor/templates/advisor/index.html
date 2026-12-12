@@ -27,8 +27,8 @@
 <section id="by-decision" aria-label="Parcels by decision" class="mt-5 flex flex-col gap-4">
   {% for s in hero.sections %}
   <div id="section-{{ s.decision }}" data-section="{{ s.decision }}" class="rounded-xl border border-line bg-surface">
-    <h2 class="flex items-baseline justify-between px-4 pt-3 text-[13px] font-semibold uppercase tracking-wider text-muted">
-      <span class="inline-flex items-center gap-1.5">{{ icon(s.decision, "h-4 w-4") }}{{ s.title }}</span>
+    <h2 class="flex items-center justify-between gap-2 px-4 pt-3 text-[13px] font-semibold uppercase tracking-wider text-muted">
+      <span class="inline-flex items-center gap-1.5">{{ icon(s.decision, "h-4 w-4") }}{{ s.title }}{% if s.rows|selectattr("has_advice")|list %}{{ validation_badge("advisor.spray") }}{% endif %}</span>
       <span class="tabular-nums">{{ s.rows|length }}</span>
     </h2>
     <ul class="mt-1 divide-y divide-line">
@@ -48,7 +48,7 @@
             {{ priority_why(r.priority_why, false, "mt-0.5 block text-[12px] leading-snug text-muted") }}
           </span>
           {% if r.washed_off %}<span data-washed-off class="shrink-0 rounded-full border border-spray px-2 py-0.5 text-[12px] font-semibold text-spray">Washed off</span>{% endif %}
-          {{ decision_chip(r.decision, r.chip_label, size="sm") }}{% if r.has_advice %}{{ validation_badge("advisor.spray", link=False) }}{% endif %}
+          {# Rows restate the header only to qualify it ("Spray · assessment limited", "No action"). #}{% if r.chip_label %}{{ decision_chip(r.decision, r.chip_label, size="sm") }}{% endif %}
           {{ icon("chevron-right", "h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5") }}
         </a>
         {% if expert %}<details class="px-4 pb-3">
