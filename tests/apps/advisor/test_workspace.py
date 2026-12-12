@@ -481,6 +481,24 @@ def test_field_daily_brief_gives_one_scoped_review_action_and_advice_freshness(c
     assert "data-brief-parcels" in body
 
 
+def test_daily_brief_parcels_drop_badges_below_the_name_on_phones(client, stored):
+    # QA UX-01: the priority glyph + decision chip + validation badge squeezed the parcel name
+    # (mid-word breaks); they stack under the name on phones and rejoin it from `sm:` up.
+    farm = stored[0]
+    body = client.get("/advisor/today", params={"farm": farm.id, "view": "attention"}).text
+
+    wrappers = re.findall(
+        r'<span class="([^"]*)"[^>]*>\s*<span class="min-w-0 flex-1 break-words">', body
+    )
+    assert wrappers, "no text + badges wrapper"
+    assert all(
+        {"flex", "min-w-0", "flex-1", "flex-col", "gap-x-3", "gap-y-1", "sm:flex-row"}
+        <= set(c.split())
+        for c in wrappers
+    )
+    assert re.search(r'<span class="flex items-center gap-3">.*?data-decision=', body, re.S)
+
+
 def test_field_parcel_overview_puts_current_answer_before_secondary_metadata_and_aerial(
     client, stored
 ):
