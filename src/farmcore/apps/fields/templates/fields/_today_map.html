@@ -4,7 +4,8 @@
 
     Context: styles (decision -> (label, colour)), not_advised_label, layers (the visible apps'
     map layers, `routes.map_layers`), colouring (the parcels layer the map opens with, or None),
-    advice_on (Crop protection's layer is visible: the decision legend and popup chips).
+    advice_on (Crop protection's layer is visible: the decision legend and popup chips),
+    priority_labels ((level, word) pairs from the advisor's `priority.LABELS`, when advice_on).
     Optional: map_id (default "today-parcel-map"), map_class (height), with_assets (default true).
 
     Layer chips: `parcels` layers are "Colour by" chips, exactly one pressed; `points`
@@ -19,7 +20,7 @@
 
     Tile hosts, pinned and named: IGN Géoplateforme WMTS (orthophoto, Licence Ouverte, no key)
     and OpenStreetMap (plan). No other external fetch. -#}
-{%- from "core/_ui.html" import decision_chip -%}
+{%- from "core/_ui.html" import decision_chip, priority_badge -%}
 {%- from "core/_validation.html" import validation_badge with context -%}
 {%- from "core/_icons.html" import icon -%}
 {%- set map_id = map_id | default("today-parcel-map") -%}
@@ -123,6 +124,16 @@
         </li>
         {%- endfor %}
       </ul>
+      {%- if priority_labels %}
+      <div class="mt-1 border-t border-line pt-1">
+        <p class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Priority</p>
+        <ul class="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Map legend: Spray priority">
+          {%- for level, label in priority_labels %}
+          <li class="flex items-center">{{ priority_badge(label, level) }}</li>
+          {%- endfor %}
+        </ul>
+      </div>
+      {%- endif %}
       <p data-legend-note class="mt-1 text-[12px] font-semibold text-spray" hidden></p>
     </div>
     {%- endif %}

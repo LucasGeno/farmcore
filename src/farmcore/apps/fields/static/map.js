@@ -446,9 +446,8 @@
         if (b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
       section.querySelectorAll('[data-legend-for="' + key + '"]').forEach(function (legend) {
-        var ul = legend.querySelector("ul");
+        legend.querySelectorAll("ul").forEach(function (ul) { ul.hidden = true; });
         var msg = legend.querySelector("[data-legend-note]");
-        if (ul) ul.hidden = true;
         if (msg) { msg.textContent = "Could not load this layer. Tap the chip to try again."; msg.hidden = false; }
       });
     }
@@ -461,9 +460,8 @@
       }
       chipNote(key, "");
       section.querySelectorAll('[data-legend-for="' + key + '"]').forEach(function (legend) {
-        var ul = legend.querySelector("ul");
+        legend.querySelectorAll("ul").forEach(function (ul) { ul.hidden = false; });
         var msg = legend.querySelector("[data-legend-note]");
-        if (ul) ul.hidden = false;
         if (msg) msg.hidden = true;
       });
     }

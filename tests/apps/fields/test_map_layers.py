@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select
 
+from farmcore.apps.advisor.priority import LABELS
 from farmcore.apps.fields.seed import seed
 from farmcore.core.clock import set_replay
 from farmcore.core.models.canonical import Parcel
@@ -132,6 +133,26 @@ def test_advisor_switched_off_the_parcel_list_keeps_alias_and_name_only(client, 
     assert item and "Synthetic Two" in item.group(1)
     assert "data-decision" not in item.group(1) and "No advice yet" not in item.group(1)
     assert "coloured by" not in page
+
+
+def test_advice_legend_explains_the_priority_bars(client, seeded):
+    # The rising-bar glyph on each parcel label means Due / High / Urgent; the legend says so with
+    # the advisor's own words (no second source of truth) and the same fc-priority glyph.
+    page = client.get("/fields/").text
+
+    assert 'aria-label="Map legend: Spray priority"' in page
+    for level, label in sorted(LABELS.items()):
+        assert label in page
+        assert f'data-priority="{level}"' in page
+
+
+def test_advisor_off_has_no_priority_legend(client, seeded):
+    _switch_off(seeded, "advisor")
+
+    page = client.get("/fields/").text
+
+    assert 'aria-label="Map legend: Spray priority"' not in page
+    assert "data-priority" not in page
 
 
 @pytest.mark.parametrize("path", PAGES)

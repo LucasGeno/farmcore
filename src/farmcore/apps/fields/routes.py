@@ -93,10 +93,19 @@ def _map_context(request: Request, *, freeze_farm: bool = False) -> dict:
     active = next((layer for layer in parcels if layer["default_on"]), None) or next(
         iter(parcels), None
     )
+    advice_on = any(layer["key"] == ADVICE_LAYER for layer in layers)
+    # The priority words come from the advisor's own `priority.LABELS`, only while its layer is
+    # on (fields otherwise never imports advisor app code): no second source of truth.
+    priority_labels = None
+    if advice_on:
+        from farmcore.apps.advisor.priority import LABELS
+
+        priority_labels = sorted(LABELS.items())
     return {
         "layers": layers,
         "colouring": active["key"] if active else None,
-        "advice_on": any(layer["key"] == ADVICE_LAYER for layer in layers),
+        "advice_on": advice_on,
+        "priority_labels": priority_labels,
     }
 
 
