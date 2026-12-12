@@ -2,9 +2,10 @@
 
 `build_nav(manifests, is_admin=)` -> `{"farmer", "apps", "more", "admin"}` lists of `NavItem`:
 each app's `nav` (in `nav_group`, at `nav_order`) plus its `extra_nav`, sorted by order, ties in
-load order. The `farmer` group (phone bottom nav) is core-only. The `apps` group always ends with
-the kernel's "All apps" page (everyone sees it, read-only; only the admin can switch apps). The
-`more` group renders as collapsed Records.
+load order. The `farmer` group (phone bottom nav) is core-only. The `apps` group omits a
+page already in the `farmer` group, and always ends with the kernel's "All apps" page
+(everyone sees it, read-only; only the admin can switch apps). The `more` group renders as
+collapsed Records.
 The admin group holds admin-only items and is empty
 for non-admins. `web.render` passes only the visible apps (`registry.visible_manifests`).
 `active_path(items, path)`: the item path that is the longest prefix of `path`, for
@@ -44,6 +45,10 @@ def build_nav(manifests: Iterable[Manifest], *, is_admin: bool) -> dict[str, lis
         if item.group == "admin" and not is_admin:
             continue
         groups[item.group].append(item)
+    # An app whose page is already a core `farmer` shortcut (e.g. Map) must not also list it
+    # under Apps: drop the apps item, keeping order and "All apps" last.
+    farmer_paths = {urlsplit(item.path).path for item in groups["farmer"]}
+    groups["apps"] = [i for i in groups["apps"] if urlsplit(i.path).path not in farmer_paths]
     return groups
 
 
