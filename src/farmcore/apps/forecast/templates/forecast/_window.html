@@ -1,3 +1,4 @@
+{% from "core/_icons.html" import icon %}
 {#- The graded spray window (forecast app): the next five days with band hours left, each with a
     word grade (Best / Good / Possible / Avoid, never a colour alone and never a percentage) and
     its reason. Weather only: whether the parcel needs a spray is the advice's call. -#}
@@ -16,8 +17,8 @@
     Spraying weather only — whether a parcel needs a spray, and by when, is {% if on_card %}the advice above{% else %}the crop protection advice{% endif %}.
   </p>
   {% if not expert %}<p data-forecast-freshness class="mt-1 text-[13px] text-muted">{% if run.receipt %}Fetched {{ run.available }} · provider issue time unknown{% else %}Forecast run {{ run.issued }}{% endif %} · available {{ run.available }} · {{ run.label }}{% if not run.as_issued %} (not the forecast as it was issued){% endif %}.</p>{% endif %}
-  <details data-forecast-method class="mt-2 text-sm text-muted"{% if expert %} open{% endif %}>
-  <summary class="min-h-[44px] cursor-pointer font-semibold">Forecast source and ranking</summary>
+  <details data-forecast-method class="group mt-2 text-sm text-muted"{% if expert %} open{% endif %}>
+  <summary class="flex min-h-[44px] cursor-pointer list-none items-center gap-1 font-semibold"><span>Forecast source and ranking</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}</summary>
   <p class="mt-1 min-w-0 break-words text-[13px] text-muted">
     From {{ run.name }}; {% if on_card %}the advice's window above{% else %}the advice{% endif %} uses the station's weather.
     {% if run.receipt %}Fetched {{ run.available }} · provider issue time unknown{% else %}Forecast run {{ run.issued }}{% endif %} · available {{ run.available }} · {{ run.label }}{% if not run.as_issued %} (not the forecast as it was issued){% endif %}.

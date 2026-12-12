@@ -491,6 +491,10 @@ def test_field_parcel_overview_puts_current_answer_before_secondary_metadata_and
     assert secondary is not None
     assert "Crop details" in secondary.group(0) and "/aerial" in secondary.group(0)
     assert " open" not in secondary.group(0).split(">")[0]
+    opening = secondary.group(0).split(">")[0]
+    assert "group" in re.search(r'class="([^"]*)"', opening).group(1).split()
+    summary = re.search(r"<summary\b[^>]*>(.*?)</summary>", secondary.group(0), re.S).group(0)
+    assert "list-none" in summary and "group-open:rotate-180" in summary
 
 
 @pytest.mark.parametrize("expert", [False, True])
@@ -527,6 +531,9 @@ def test_field_checklist_is_secondary_but_missing_inputs_and_flags_stay_visible(
     details = re.search(r"<details\b[^>]*data-advice-checklist[^>]*>(.*?)</details>", body, re.S)
     assert details is not None and " open" not in details.group(0).split(">")[0]
     assert 'data-check="rain"' in details.group(0)
+    assert "group" in re.search(r'class="([^"]*)"', details.group(0).split(">")[0]).group(1).split()
+    summary = re.search(r"<summary\b[^>]*>(.*?)</summary>", details.group(0), re.S).group(0)
+    assert "list-none" in summary and "group-open:rotate-180" in summary
     outside = body.replace(details.group(0), "")
     assert "Some downy mildew checks have no data" in outside
     assert 'data-flag="data_gap"' in outside

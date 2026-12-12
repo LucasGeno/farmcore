@@ -44,9 +44,11 @@
 {% if advice.id is not none %}
 {% if advice.checklist %}
 {% if advice.checklist|selectattr("met", "none")|list %}<p class="mt-3 text-sm text-wait">Some downy mildew checks have no data. Review the checks below.</p>{% endif %}
-<details data-advice-checklist class="mt-4 rounded-xl border border-line bg-surface p-4"{% if expert %} open{% endif %}>
-<summary class="min-h-[44px] cursor-pointer font-semibold">Downy mildew checks</summary>
-{% call card("mt-4", {"aria-labelledby": "checklist-title"}) %}
+<details data-advice-checklist class="group mt-4 rounded-xl border border-line bg-surface px-4 py-1"{% if expert %} open{% endif %}>
+<summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+  <span>Downy mildew checks</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+</summary>
+{% call card("mt-4 mb-4", {"aria-labelledby": "checklist-title"}) %}
   {{ h2("checklist-title", "Downy mildew check (3-10 rule)") }}
   <ul id="checklist" class="mt-3 divide-y divide-line">
     {% for c in advice.checklist %}

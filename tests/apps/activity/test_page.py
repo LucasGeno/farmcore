@@ -50,6 +50,20 @@ def test_menu_has_an_activity_entry(client, farm) -> None:  # noqa: F811
     assert 'href="/activity/" aria-current="page"' in page
 
 
+def test_disclosures_share_the_chevron_pattern(client, farm) -> None:  # noqa: F811
+    page = client.get("/activity/").text
+    for label in ("About these records", "Columns"):
+        summary = next(
+            m.group(0)
+            for m in re.finditer(r"<summary\b[^>]*>(.*?)</summary>", page, re.S)
+            if label in m.group(1)
+        )
+        assert "list-none" in summary
+        assert "group-open:rotate-180" in summary
+        details = page[: page.index(summary)].rsplit("<details", 1)[1].split(">", 1)[0]
+        assert "group" in re.search(r'class="([^"]*)"', details).group(1).split()
+
+
 def test_switched_off_app_has_no_page_and_no_menu_entry(client, session, farm) -> None:  # noqa: F811
     session.get(AppModule, "activity").state = "uninstalled"
     session.commit()
