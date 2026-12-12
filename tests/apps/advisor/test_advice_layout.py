@@ -2,7 +2,8 @@
 
 The config-version line ("Parameter version … · …") is reviewer language, so it moves out of the
 headline card into the "Details" disclosure; the "Season history" section lines up with the card
-column above it (same ``mx-auto max-w-3xl`` width) on both the card and the unavailable page.
+column above it (same ``mx-auto max-w-3xl`` width). The unavailable page keeps both sections
+full width, so they already line up there.
 """
 
 from __future__ import annotations
@@ -106,7 +107,9 @@ def test_season_history_column_matches_the_card_wrapper_width(client, parcel_pag
     assert {"mx-auto", "max-w-3xl"} <= set(section.group(1).split())
 
 
-def test_unavailable_history_column_matches_the_card_wrapper_width(client, parcel_page, session):
+def test_unavailable_history_lines_up_with_the_full_width_notice(client, parcel_page, session):
+    # The unavailable notice is not inside the narrow card wrapper, so its history stays full
+    # width too; narrowing only the history would misalign the two.
     farm, parcel = parcel_page
     farm.props = {"advisor_unavailable_reason": "Synthetic verified catalogue unavailable"}
     session.commit()
@@ -115,4 +118,5 @@ def test_unavailable_history_column_matches_the_card_wrapper_width(client, parce
 
     section = re.search(r'<section aria-labelledby="history-heading"[^>]*class="([^"]*)"', page)
     assert section is not None
-    assert {"mx-auto", "max-w-3xl"} <= set(section.group(1).split())
+    assert "max-w-3xl" not in section.group(1).split()
+    assert "data-advice-unavailable" in page
