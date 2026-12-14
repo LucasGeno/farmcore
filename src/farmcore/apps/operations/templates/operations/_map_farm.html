@@ -14,6 +14,6 @@
   {% if latest.others %}<p class="text-[13px] text-muted">{{ latest.others }} more spray{{ "s" if latest.others != 1 }} logged that day</p>{% endif %}
   <a href="{{ farm_url('/operations/register') }}" class="inline-flex min-h-[44px] items-center gap-1 text-[15px] font-semibold text-brand-900 underline-offset-2 hover:underline">Open the spray register{{ icon("chevron-right", "h-4 w-4") }}</a>
   {% else %}
-  <a href="{{ farm_url('/operations/register') }}" class="text-[15px] text-muted underline-offset-2 hover:underline" data-fact="none">No confirmed spray yet</a>
+  <a href="{{ farm_url('/operations/register') }}" class="inline-flex min-h-[44px] items-center text-[15px] text-muted underline-offset-2 hover:underline" data-fact="none">No confirmed spray yet</a>
   {% endif %}
 </section>
