@@ -42,7 +42,8 @@ def test_anonymous_demo_plan_today_and_parcel_ignore_saved_busy_days(
         assert plan.status_code == 200
         assert dict(_days(plan.text))["2024-04-09"] != "busy"
         assert "This day is unavailable" not in plan.text
-        assert "Availability</dt><dd>Available" in plan.text
+        assert "Availability</dt>" not in plan.text
+        assert "data-plan-legend" not in plan.text
 
         today = anon.get("/forecast/today", params={"farm": farm.id})
         assert today.status_code == 200
@@ -88,3 +89,26 @@ def test_anonymous_demo_notifications_ignore_saved_busy_days(
     with TestClient(_demo(settings, client, farm)) as anon:
         body = anon.get("/notifications", params={"farm": farm.id}).text
         assert "Spray window: avoid" in body
+
+
+def test_busy_hints_and_availability_fact_are_owner_only(client, session, settings, farm, imported):
+    clock.set_replay(session, _utc(9, 4), settings)
+    session.commit()
+
+    owner_plan = client.get("/forecast/plan", params={"farm": farm.id, "day": "2024-04-09"})
+    assert "data-plan-legend" in owner_plan.text
+    assert "Availability</dt>" in owner_plan.text
+    owner_home = client.get("/forecast/today", params={"farm": farm.id})
+    assert "Mark it Busy" in owner_home.text
+
+    with TestClient(_demo(settings, client, farm)) as anon:
+        plan = anon.get("/forecast/plan", params={"farm": farm.id, "day": "2024-04-09"})
+        assert plan.status_code == 200
+        assert "data-plan-legend" not in plan.text
+        assert "Tap Busy" not in plan.text
+        assert "Availability</dt>" not in plan.text
+
+        home = anon.get("/forecast/today", params={"farm": farm.id})
+        assert home.status_code == 200
+        assert "Mark it Busy" not in home.text
+        assert "Only the farm owner can change availability" not in home.text

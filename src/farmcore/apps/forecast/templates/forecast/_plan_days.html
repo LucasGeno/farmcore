@@ -35,7 +35,7 @@
           <div><dt>Rain</dt><dd>{% if d.rain.value is not none %}{{ '%.1f'|format(d.rain.value) }} mm{% else %}Not available{% endif %}{% if d.rain.known and d.rain.known < d.expected %}<small>Partial day</small>{% endif %}</dd></div>
           <div><dt>Peak wind</dt><dd>{% if d.wind.value is not none %}{{ '%.0f'|format(d.wind.value) }} km/h{% else %}Not available{% endif %}{% if d.wind.known and d.wind.known < d.expected %}<small>Partial day</small>{% endif %}</dd></div>
           <div><dt>Temperature</dt><dd>{% if d.temp.low is not none %}{{ '%.0f'|format(d.temp.low) }}–{{ '%.0f'|format(d.temp.high) }} °C{% else %}Not available{% endif %}{% if d.temp.known and d.temp.known < d.expected %}<small>Partial day</small>{% endif %}</dd></div>
-          <div><dt>Availability</dt><dd>{{ 'Busy' if d.busy else 'Available' }}</dd></div>
+          {% if is_farm_owner or d.busy %}<div><dt>Availability</dt><dd>{{ 'Busy' if d.busy else 'Available' }}</dd></div>{% endif %}
         </dl>
         <h3>Current advice{% if d.parcels %} · {{ d.parcels|length }} {{ 'parcel' if d.parcels|length == 1 else 'parcels' }}{% endif %}</h3>
         {% if unavailable %}<p class="fc-plan-caption">{{ unavailable }}. No treatment clearance.</p>
@@ -56,8 +56,8 @@
           <input type="hidden" name="day" value="{{ d.day }}"><input type="hidden" name="busy" value="{{ '0' if d.busy else '1' }}"><input type="hidden" name="next" value="{{ plan_next }}"><input type="hidden" name="farm" value="{{ request.state.selected_farm_id }}">
           <button id="plan-busy-{{ d.day }}" type="submit" aria-pressed="{{ 'true' if d.busy else 'false' }}" aria-label="Busy on {{ d.label.split(' · ')[-1] }}" title="{{ 'Unavailable for spraying. Tap to make available.' if d.busy else 'Mark unavailable for spraying.' }}" class="fc-plan-busy text-spray{% if d.busy %} bg-spray-soft{% endif %}"><span>Busy</span>{% if d.busy %} · make available{% endif %}</button>
         </form>
-        {% endif %}
         <p class="fc-plan-caption" data-plan-legend>Can’t spray that day? Tap Busy. Tap again to make available. No forecast yet means no weather recommendation.</p>
+        {% endif %}
       </div>
     </section>
   </div>

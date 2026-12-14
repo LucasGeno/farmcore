@@ -24,7 +24,7 @@
     Days ranked by the spray-window rules: rain, wind{% if sulphur %}, heat for sulphur{% endif %}, {{ band }}.
   </p>
   </details>
-  <p class="mt-2 text-[13px] text-muted">Can't spray that day? Mark it Busy. Saved for this farm and shared with every signed-in device; busy days are excluded from weather ranking.{% if not is_farm_owner %} Only the farm owner can change availability.{% endif %}</p>
+  {% if is_farm_owner %}<p class="mt-2 text-[13px] text-muted">Can't spray that day? Mark it Busy. Saved for this farm and shared with every signed-in device; busy days are excluded from weather ranking.</p>{% endif %}
   {% if top and not days %}<p class="mt-3 text-[14px]" data-no-suitable-day>No day in the forecast grades Best, Good or Possible; see the Plan.</p>{% endif %}
   <ol class="mt-3 space-y-2">
     {% for d in days %}
