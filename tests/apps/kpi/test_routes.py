@@ -11,6 +11,7 @@ from sqlalchemy import select
 from farmcore.apps.advisor.engine.config import AdvisorConfig
 from farmcore.apps.kpi import config, season
 from farmcore.apps.kpi.config import Assumptions
+from farmcore.apps.kpi.manifest import MANIFEST
 from farmcore.apps.operations import seed as ops_seed
 from farmcore.core.logs import SourceInput, record_operation
 from farmcore.core.models.canonical import AccessLog, Asset
@@ -45,6 +46,12 @@ def _year(body, year):
 
 def _kpi(body, year, key):
     return next(k for k in _year(body, year)["kpis"] if k["key"] == key)
+
+
+def test_manifest_declares_no_map_sections() -> None:
+    """R3: Farm today no longer links to Season & impact from the map panel."""
+    assert MANIFEST.farm_sections == ()
+    assert MANIFEST.parcel_sections == ()
 
 
 def test_json_has_both_years_with_model_calendar_agreste_and_kpis(
