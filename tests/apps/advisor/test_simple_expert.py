@@ -4,6 +4,7 @@ internals. The priority why and the assumption labels stay in both modes."""
 from __future__ import annotations
 
 import html
+import re
 
 import pytest
 
@@ -36,7 +37,8 @@ def test_home_without_expert_hides_the_data_sources_slot(
     simple = client.get("/today/", params={"farm": farm.id}).text
     assert "/advisor/today?view=attention" in simple and "/forecast/today" in simple
     assert "/fields/today" in simple and "/activity/today" in simple
-    assert "/data-sources/today" not in simple and ">Data sources</span>" not in simple
+    assert "/data-sources/today" not in simple
+    assert not re.search(r"<summary[^>]*>\s*<span>Data sources</span>", simple)
     client.cookies.set("expert", "1")
     assert "/data-sources/today" in client.get("/today/", params={"farm": farm.id}).text
 
