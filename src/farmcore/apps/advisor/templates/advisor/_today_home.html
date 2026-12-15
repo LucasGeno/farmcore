@@ -23,10 +23,12 @@
     <ul data-brief-parcels class="mt-2 divide-y divide-line">
       {% for r in (act|sort(attribute="priority", reverse=True))[:3] %}
       <li id="home-parcel-{{ r.id }}" tabindex="-1" class="scroll-mt-20 focus:outline focus:outline-2 focus:outline-brand-700"><a href="{{ workspace_links[r.id] }}" class="flex min-h-[44px] items-center gap-3 py-2">
-        {{ parcel_shape(r.id) }}<span class="min-w-0 flex-1 break-words"><strong>{{ r.alias }}</strong> · {{ r.name }}
-          {% if expert %}{{ priority_why(r.priority_why, false, "mt-0.5 block text-[12px] leading-snug text-muted") }}{% endif %}</span>
-        {{ priority_badge(r.priority_label, r.priority) }}
-        {% if r.decision != hero.decision %}{{ decision_chip(r.decision, size="sm") }}{% endif %}
+        {{ parcel_shape(r.id) }}<span class="flex min-w-0 flex-1 flex-col gap-x-3 gap-y-1 sm:flex-row">
+          <span class="min-w-0 flex-1 break-words"><strong>{{ r.alias }}</strong> · {{ r.name }}
+            {% if expert %}{{ priority_why(r.priority_why, false, "mt-0.5 block text-[12px] leading-snug text-muted") }}{% endif %}</span>
+          <span class="flex items-center gap-3">{{ priority_badge(r.priority_label, r.priority) }}
+            {% if r.decision != hero.decision %}{{ decision_chip(r.decision, size="sm") }}{% endif %}</span>
+        </span>
       </a></li>
       {% endfor %}
     </ul>

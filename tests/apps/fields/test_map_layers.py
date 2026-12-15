@@ -281,6 +281,24 @@ def test_the_phone_parcel_list_cannot_grow_wider_than_the_screen(
     assert items and all("min-w-0" in c.split() for c in items)
 
 
+def test_parcel_card_badges_drop_below_the_text_on_phones(client, seeded):
+    # QA UX-01: the decision chip + validation badge squeezed the name and variety, at 390 px
+    # and in the two-column grid up to ~1280 px. They stack under the text (`flex-col`) and
+    # rejoin it on one row only from `xl:` up, where a half-width card has room.
+    page = client.get("/fields/").text
+
+    wrappers = re.findall(r'<span class="([^"]*)"[^>]*>\s*<span class="min-w-0 flex-1">', page)
+    assert wrappers, "no text + badges wrapper"
+    assert all(
+        {"flex", "min-w-0", "flex-1", "flex-col", "xl:flex-row"} <= set(c.split())
+        and "sm:flex-row" not in c.split()
+        for c in wrappers
+    )
+    badge_rows = re.findall(r'<span class="([^"]*)"[^>]*>\s*<span data-icon=', page)
+    assert badge_rows, "no badge row"
+    assert all({"flex", "flex-wrap", "items-center"} <= set(c.split()) for c in badge_rows)
+
+
 @pytest.mark.parametrize("advisor_on", [True, False])
 def test_the_map_introduction_says_a_tap_opens_the_parcel_facts(client, seeded, advisor_on):
     # A tap opens the parcel panel in both line-ups, not a card or a name popup.

@@ -9,8 +9,10 @@
   {% if can_export %}<a href="{{ farm_url('/operations/register') }}" class="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-line bg-surface px-3 font-semibold text-brand-700 hover:bg-ground">{{ icon("register") }}Export register</a>{% endif %}
 </div>
 <p class="mt-1 max-w-prose text-sm text-muted">Farm activity, newest first, up to the clock.</p>
-<details data-activity-notes class="mt-1 text-sm text-muted"{% if expert %} open{% endif %}>
-<summary class="min-h-[44px] cursor-pointer font-semibold">About these records</summary>
+<details data-activity-notes class="group mt-1 text-sm text-muted"{% if expert %} open{% endif %}>
+<summary class="flex min-h-[44px] cursor-pointer list-none items-center gap-1 font-semibold">
+  <span>About these records</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+</summary>
 <p class="max-w-prose">Current product/dose and machine-file details appear only on each record’s newest entry. Empty cells show “—”.</p>
 {% if replay_behind %}
 <p class="mt-1 max-w-prose text-sm text-stone-600">Sharing changes use real time and appear once the clock reaches them.</p>

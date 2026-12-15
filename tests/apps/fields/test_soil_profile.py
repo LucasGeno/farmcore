@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -126,7 +127,15 @@ def test_demo_parcel_panel_shows_profile_alongside_the_ph_estimate(demo, public_
     assert response.status_code == 200
     assert "Modelled topsoil pH in water" in response.text
     assert "6.5–6.8" in response.text
-    profile = response.text.split("Demo soil profile</summary>", 1)[1].split("</details>", 1)[0]
+    profile = response.text.split("Demo soil profile</span>", 1)[1].split("</details>", 1)[0]
+    summary = next(
+        m.group(0)
+        for m in re.finditer(r"<summary\b[^>]*>(.*?)</summary>", response.text, re.S)
+        if "Demo soil profile" in m.group(1)
+    )
+    assert "list-none" in summary and "group-open:rotate-180" in summary
+    details = re.search(r'<details\b[^>]*class="([^"]*)"', response.text).group(1).split()
+    assert "group" in details
     for label in (
         "38.0–42.0",
         "100–200 cm",
@@ -145,7 +154,7 @@ def test_demo_parcel_panel_shows_profile_alongside_the_ph_estimate(demo, public_
 def test_demo_soil_profile_labels_the_interior_point(demo, public_demo):
     demo.profile.write_text(json.dumps(_profile_doc(method="point")))
     response = public_demo.get(f"/fields/panel/parcels/{demo.parcel.id}")
-    profile = response.text.split("Demo soil profile</summary>", 1)[1].split("</details>", 1)[0]
+    profile = response.text.split("Demo soil profile</span>", 1)[1].split("</details>", 1)[0]
 
     assert response.status_code == 200
     assert "representative point inside the parcel" in profile
