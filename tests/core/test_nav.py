@@ -182,7 +182,16 @@ def test_current_page_is_marked(settings, session_factory) -> None:
 
 def test_anonymous_demo_sidebar_hides_member_and_owner_links(settings, session_factory) -> None:
     html = _page(_app(settings, session_factory), "/today/")
-    for path in ("/planning/", "/review/", "/share/", "/chat/"):
+    for path in (
+        "/planning/",
+        "/review/",
+        "/share/",
+        "/chat/",
+        "/onboarding/",
+        "/onboarding/import",
+        "/onboarding/crops",
+        "/onboarding/bundles",
+    ):
         assert f'href="{path}"' not in html
 
 
@@ -193,14 +202,29 @@ def test_member_sidebar_keeps_member_links_and_hides_owner_and_admin_links(
     html = _page(app, "/today/", role="advisor", farm_id=farm_id)
     for path in ("/planning/", "/review/", "/review/recommendations/"):
         assert f'href="{path}"' in html
-    for path in ("/share/", "/chat/"):
+    for path in (
+        "/share/",
+        "/chat/",
+        "/onboarding/",
+        "/onboarding/import",
+        "/onboarding/crops",
+        "/onboarding/bundles",
+    ):
         assert f'href="{path}"' not in html
 
 
 def test_owner_sidebar_also_keeps_sharing(settings, session_factory) -> None:
     app, farm_id = _demo_app(settings, session_factory)
     html = _page(app, "/today/", role="owner", farm_id=farm_id)
-    for path in ("/planning/", "/review/", "/share/"):
+    for path in (
+        "/planning/",
+        "/review/",
+        "/share/",
+        "/onboarding/",
+        "/onboarding/import",
+        "/onboarding/crops",
+        "/onboarding/bundles",
+    ):
         assert f'href="{path}"' in html
     assert 'href="/chat/"' not in html
 
@@ -208,7 +232,16 @@ def test_owner_sidebar_also_keeps_sharing(settings, session_factory) -> None:
 def test_admin_sidebar_keeps_everything(settings, session_factory) -> None:
     app, _ = _demo_app(settings, session_factory)
     html = _page(app, "/today/", admin=True)
-    for path in ("/planning/", "/review/", "/share/", "/chat/"):
+    for path in (
+        "/planning/",
+        "/review/",
+        "/share/",
+        "/chat/",
+        "/onboarding/",
+        "/onboarding/import",
+        "/onboarding/crops",
+        "/onboarding/bundles",
+    ):
         assert f'href="{path}"' in html
 
 
