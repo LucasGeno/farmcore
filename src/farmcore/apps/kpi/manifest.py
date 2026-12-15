@@ -8,7 +8,7 @@ MANIFEST = Manifest(
     summary="What the season saved: sprays, copper, time and money.",
     depends=("stations", "advisor", "operations"),
     scopes=("stations:read", "logs:read", "fields:read"),
-    routes=("farmcore.apps.kpi.routes:router", "farmcore.apps.kpi.map_section:router"),
+    routes=("farmcore.apps.kpi.routes:router",),
     title="Season & impact",
     category="Insights",
     nav=("Season & impact", "/kpi/"),
@@ -23,7 +23,5 @@ MANIFEST = Manifest(
         "es": ("temporada", "impacto", "ahorro"),
         "it": ("stagione", "impatto", "risparmio"),
     },
-    # Map panel: Farm today's one link to Season & impact, no figures.
-    farm_sections=("/kpi/map/farm",),
     maturity="alpha",
 )

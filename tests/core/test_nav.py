@@ -53,7 +53,7 @@ def _labels(items: list[NavItem]) -> list[str]:
 def test_core_owns_the_farmer_group_and_extra_nav_keeps_its_group() -> None:
     nav = build_nav(FAKES, is_admin=False)
     assert _labels(nav["farmer"]) == ["Home", "Map", "Plan", "Activity"]
-    assert _labels(nav["apps"]) == ["Map", "Plan", "Activity", "All apps"]
+    assert _labels(nav["apps"]) == ["All apps"]
     assert _labels(nav["more"]) == ["Stations", "Diary", "KPIs", "Register"]
 
 
@@ -61,7 +61,7 @@ def test_core_farmer_shortcut_to_a_switched_off_app_is_dropped() -> None:
     visible = [m for m in FAKES if m.name != "plan"]
     nav = build_nav(visible, is_admin=False)
     assert _labels(nav["farmer"]) == ["Home", "Map", "Activity"]
-    assert _labels(nav["apps"]) == ["Map", "Activity", "All apps"]
+    assert _labels(nav["apps"]) == ["All apps"]
 
 
 def test_all_apps_ends_the_apps_group_for_everyone() -> None:
@@ -70,13 +70,25 @@ def test_all_apps_ends_the_apps_group_for_everyone() -> None:
     for admin in (False, True):
         nav = build_nav(fakes, is_admin=admin)
         assert [(i.label, i.path) for i in nav["apps"]] == [
-            ("Map", "/map/"),
-            ("Plan", "/plan/"),
-            ("Activity", "/activity/"),
             ("W", "/w/"),
             ("All apps", "/apps"),
         ]
         assert nav["admin"] == []
+
+
+def test_apps_group_omits_a_page_already_in_the_farmer_group() -> None:
+    core = Manifest(
+        name="core",
+        version="0.1.0",
+        extra_nav=(NavItem("Map", "/fields/", "farmer", 20, "map"),),
+    )
+    fields = Manifest(
+        name="fields", version="0.1.0", nav=("Map", "/fields/"), nav_group="apps", nav_order=20
+    )
+    nav = build_nav([core, fields], is_admin=False)
+    assert [(i.label, i.path) for i in nav["farmer"]] == [("Map", "/fields/")]
+    assert [(i.label, i.path) for i in nav["apps"]] == [("All apps", "/apps")]
+    assert [i.path for items in nav.values() for i in items].count("/fields/") == 1
 
 
 def test_admin_items_only_for_admins() -> None:
@@ -99,25 +111,42 @@ def test_active_path_is_the_longest_matching_prefix() -> None:
 
 
 def _app(settings, session_factory):
+    return _demo_app(settings, session_factory)[0]
+
+
+def _demo_app(settings, session_factory):
     from farmcore.core.seed import ensure_default_farm
 
     with session_factory() as session:
         farm = ensure_default_farm(session, settings)
         farm_id = farm.id
         session.commit()
-    return create_app(
+    app = create_app(
         settings.model_copy(
             update={"admin_token": SecretStr(TOKEN), "demo_mode": True, "demo_farm_ids": [farm_id]}
         ),
         session_factory=session_factory,
     )
+    return app, farm_id
 
 
-def _page(app, path: str, *, admin: bool = False) -> str:
+def _page(
+    app,
+    path: str,
+    *,
+    admin: bool = False,
+    role: str | None = None,
+    farm_id: int | None = None,
+) -> str:
     headers = [(b"x-admin-token", TOKEN.encode())] if admin else []
     request = Request(
         {"type": "http", "method": "GET", "path": path, "headers": headers, "app": app}
     )
+    if role is not None:
+        from farmcore.core.identity import Principal
+
+        request.state.principal = Principal(1, "farmer", "session", "csrf", {farm_id: role})
+        request.state.selected_farm_id = farm_id
     return web.render(request, "core/base.html").body.decode()
 
 
@@ -131,10 +160,14 @@ def test_shell_renders_bottom_nav_more_and_hides_admin(settings, session_factory
     assert "Weather" not in bottom
     more = html.split('id="more-menu"', 1)[1].split("</dialog>", 1)[0]
     apps, expert = more.split("Records", 1)
-    for label in ("Crop protection", "Weather", "Season &amp; impact", "Sharing"):
+    for label in ("Crop protection", "Weather", "Season &amp; impact"):
         assert label in apps
-    for label in ("Diary", "AI log"):
-        assert label in expert
+    # A demo visitor cannot open the owner-only or member-only pages.
+    for label in ("Sharing", "Planned jobs"):
+        assert label not in apps
+    assert "Diary" in expert
+    for label in ("AI log", "Parameter review", "Recommendation review"):
+        assert label not in expert
     side = html.split('id="nav-apps"', 1)[1].split("</div>", 1)[0]
     assert "Crop protection" in side and "Diary" not in side
     assert 'href="/apps"' in side  # everyone can see the Apps page
@@ -145,3 +178,69 @@ def test_current_page_is_marked(settings, session_factory) -> None:
     html = _page(_app(settings, session_factory), "/operations/register")
     assert 'href="/operations/register" aria-current="page"' in html
     assert 'href="/operations/" aria-current="page"' not in html
+
+
+def test_anonymous_demo_sidebar_hides_member_and_owner_links(settings, session_factory) -> None:
+    html = _page(_app(settings, session_factory), "/today/")
+    for path in ("/planning/", "/review/", "/share/", "/chat/"):
+        assert f'href="{path}"' not in html
+
+
+def test_member_sidebar_keeps_member_links_and_hides_owner_and_admin_links(
+    settings, session_factory
+) -> None:
+    app, farm_id = _demo_app(settings, session_factory)
+    html = _page(app, "/today/", role="advisor", farm_id=farm_id)
+    for path in ("/planning/", "/review/", "/review/recommendations/"):
+        assert f'href="{path}"' in html
+    for path in ("/share/", "/chat/"):
+        assert f'href="{path}"' not in html
+
+
+def test_owner_sidebar_also_keeps_sharing(settings, session_factory) -> None:
+    app, farm_id = _demo_app(settings, session_factory)
+    html = _page(app, "/today/", role="owner", farm_id=farm_id)
+    for path in ("/planning/", "/review/", "/share/"):
+        assert f'href="{path}"' in html
+    assert 'href="/chat/"' not in html
+
+
+def test_admin_sidebar_keeps_everything(settings, session_factory) -> None:
+    app, _ = _demo_app(settings, session_factory)
+    html = _page(app, "/today/", admin=True)
+    for path in ("/planning/", "/review/", "/share/", "/chat/"):
+        assert f'href="{path}"' in html
+
+
+def test_anonymous_apps_page_hides_member_only_tile_links(settings, session_factory) -> None:
+    from fastapi.testclient import TestClient
+
+    app, _ = _demo_app(settings, session_factory)
+    with TestClient(app) as c:
+        page = c.get("/apps").text
+    assert "/review/recommendations/" not in page
+    assert 'href="/review/"' not in page
+
+
+def test_admin_apps_page_keeps_member_only_tile_links(settings, session_factory) -> None:
+    from fastapi.testclient import TestClient
+
+    app, _ = _demo_app(settings, session_factory)
+    with TestClient(app, headers={"X-Admin-Token": TOKEN}) as c:
+        page = c.get("/apps").text
+    assert "/review/recommendations/" in page
+    assert 'href="/review/"' in page
+
+
+def test_a_member_of_another_farm_gets_no_member_links_here(settings, session_factory) -> None:
+    from farmcore.core.identity import Principal
+
+    app, farm_id = _demo_app(settings, session_factory)
+    request = Request(
+        {"type": "http", "method": "GET", "path": "/today/", "headers": [], "app": app}
+    )
+    request.state.principal = Principal(1, "farmer", "session", "csrf", {farm_id + 1: "owner"})
+    request.state.selected_farm_id = farm_id
+    html = web.render(request, "core/base.html").body.decode()
+    for path in ("/planning/", "/review/", "/share/"):
+        assert f'href="{path}"' not in html

@@ -35,7 +35,7 @@ from farmcore.core.registry import (
 )
 from farmcore.core.routes_clock import require_admin
 from farmcore.db import get_session
-from farmcore.web import context_url, render
+from farmcore.web import context_url, is_admin, nav_access_level, nav_link_openable, render
 
 router = APIRouter()
 
@@ -91,6 +91,8 @@ def _groups(request: Request, listing: list[dict[str, Any]]) -> list[dict[str, A
     Other; inside a group alphabetical by title. Core has no tile. A dependency is named only
     when the farm can switch it off (required apps are always on)."""
     by_name = {m.name: m for m in _ordered(request)}
+    admin = is_admin(request)
+    level = nav_access_level(request)
     groups: dict[str, list[dict[str, Any]]] = {}
     for app in listing:
         if app["name"] == CORE.name:
@@ -108,12 +110,19 @@ def _groups(request: Request, listing: list[dict[str, Any]]) -> list[dict[str, A
                 "status": status,
                 "href": (
                     m.nav[1]
-                    if m.nav and status in ("on", "always")
+                    if m.nav
+                    and status in ("on", "always")
+                    and nav_link_openable(m.nav[1], m.nav_access, level, admin=admin)
                     else "/"
                     if m.name == "today" and status in ("on", "always")
                     else None
                 ),
-                "links": [item for item in m.extra_nav if item.group != "admin"]
+                "links": [
+                    item
+                    for item in m.extra_nav
+                    if item.group != "admin"
+                    and nav_link_openable(item.path, item.access, level, admin=admin)
+                ]
                 if status in ("on", "always")
                 else [],
                 "switch": None

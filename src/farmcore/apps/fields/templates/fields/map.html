@@ -23,15 +23,17 @@
 
 {#- The map with its panel: Farm today, or the selected parcel. Phone: a bottom sheet above
     the bottom nav with its own scroll (fold it to its header with the chevron); lg and up: a side
-    panel beside the map. Rendered open here, so `?parcel=<id>` works with no script;
+    panel beside the map. Farm today starts folded on a phone (`data-collapsed`, max-lg only), so
+    the map is free; a parcel renders open here, so `?parcel=<id>` works with no script.
     static/panel.js then swaps the content on a parcel tap, a "Show on map" link or Back. -#}
 <div data-map-region class="scroll-mt-20 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)] lg:items-start lg:gap-4">
+  {% set panel_folded = not panel.parcel %}
   <div class="min-w-0">
   {% with map_id="parcel-map", map_class="fc-map-fields", with_assets=false %}
   {% include "fields/_today_map.html" %}
   {% endwith %}
   </div>
-  <aside id="map-panel" data-map-panel aria-labelledby="map-panel-heading"
+  <aside id="map-panel" data-map-panel{% if not panel.parcel %} data-collapsed{% endif %} aria-labelledby="map-panel-heading"
          data-parcel-id="{{ panel.parcel.id if panel.parcel else '' }}"
          data-panel-farm-url="{{ panel_farm_url }}" data-panel-parcel-url="{{ panel_parcel_url }}"
          class="group fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom))] z-[1000] max-h-[40svh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-line bg-surface shadow-[0_-6px_20px_rgba(0,0,0,0.12)] max-lg:data-[collapsed]:overflow-hidden lg:static lg:z-auto lg:max-h-[calc(60vh+3.5rem)] lg:rounded-xl lg:border lg:shadow-none">

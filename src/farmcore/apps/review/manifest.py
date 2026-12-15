@@ -15,10 +15,18 @@ MANIFEST = Manifest(
     title="Parameter review",
     nav=("Parameter review", "/review/"),
     extra_nav=(
-        NavItem("Recommendation review", "/review/recommendations/", "more", 36, "advisor"),
+        NavItem(
+            "Recommendation review",
+            "/review/recommendations/",
+            "more",
+            36,
+            "advisor",
+            access="member",
+        ),
     ),
     nav_group="more",
     nav_order=35,
+    nav_access="member",
     icon="check",
     color="protected",
     keywords={
