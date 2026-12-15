@@ -496,7 +496,7 @@ def test_daily_brief_parcels_drop_badges_below_the_name_on_phones(client, stored
         <= set(c.split())
         for c in wrappers
     )
-    assert re.search(r'<span class="flex items-center gap-3">.*?data-decision=', body, re.S)
+    assert re.search(r'<span class="flex items-center gap-3">.*?data-priority=', body, re.S)
 
 
 def test_field_parcel_overview_puts_current_answer_before_secondary_metadata_and_aerial(

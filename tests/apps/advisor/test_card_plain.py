@@ -286,15 +286,15 @@ def test_details_keep_every_rule_and_its_published_sources_without_team_notes(
 
 
 @pytest.mark.data
-def test_index_shows_one_chip_per_parcel_and_one_evaluated_line(client, seeded, step) -> None:
+def test_index_groups_parcels_by_decision_and_one_evaluated_line(client, seeded, step) -> None:
     seeded("B")
     step("2024-04-10 06:00")
 
     page = client.get("/advisor/").text
 
-    # One chip per parcel in the by-decision list; the expert table repeats them.
+    # Each group header names its decision once; rows carry no decision chip (R2-02).
     grouped = page.split('id="by-decision"', 1)[1].split("</section>", 1)[0]
-    assert grouped.count("data-decision=") == 10
+    assert grouped.count("data-decision=") == 0
     assert page.lower().count("evaluated") == 1
     for n in range(1, 11):
         assert f">P{n}<" in page

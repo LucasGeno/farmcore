@@ -138,9 +138,10 @@ def test_index_lists_every_parcel_with_its_decision(client, seeded, step) -> Non
     assert resp.status_code == 200
     for n in range(1, 11):
         assert f">P{n}<" in resp.text
-    # The parcels by decision (the summary and the expert table carry chips too).
+    # The by-decision section names each decision once in its group header (R2-02).
     grouped = resp.text.split('id="by-decision"', 1)[1].split("</section>", 1)[0]
-    assert grouped.count('data-decision="spray"') == 10
+    assert 'data-section="spray"' in grouped
+    assert grouped.count('data-decision="spray"') == 0
 
 
 @pytest.mark.data
