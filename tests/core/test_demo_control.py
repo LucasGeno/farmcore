@@ -299,14 +299,45 @@ def test_scene_failure_rolls_back_deleted_rows_clock_and_generation(demo_client,
     assert _generation(demo_client) == 0
 
 
+# On phones the popover pins to the viewport (below the sticky header) instead of right-0 to
+# the pill, so it cannot overflow the left edge. These classes must stay literal in the template.
+PHONE_POPOVER_CLASSES = (
+    "max-sm:fixed",
+    "max-sm:inset-x-4",
+    "max-sm:top-14",
+    "max-sm:w-auto",
+    "max-sm:max-w-none",
+)
+
+
 def test_popover_wording_and_admin_demo_link(demo_client):
     message = "The administrator steps this clock to replay the season"
     admin = demo_client.get("/clock")
     assert message in admin.text and 'href="/demo/"' in admin.text
+    assert 'hx-post="/clock/step"' in admin.text  # Step controls stay admin-only
+    for cls in PHONE_POPOVER_CLASSES:
+        assert cls in admin.text
     demo_client.cookies.clear()
     anonymous = demo_client.get("/clock")
     assert anonymous.status_code == 403
     assert message not in anonymous.text and 'href="/demo/"' not in anonymous.text
+
+
+def test_demo_visitor_popover_has_no_admin_wording(settings, session_factory, session):
+    from farmcore.core.clock import clock_row
+    from farmcore.core.seed import ensure_default_farm
+
+    farm = ensure_default_farm(session, settings)
+    clock_row(session, settings)
+    session.commit()
+    showcase = settings.model_copy(update={"demo_mode": True, "demo_farm_ids": [farm.id]})
+    with TestClient(create_app(showcase, session_factory=session_factory)) as visitor:
+        html = visitor.get("/clock").text
+    assert "We replay a past season" in html
+    assert "The administrator steps this clock to replay the season" not in html
+    assert 'href="/demo/"' not in html and 'hx-post="/clock/step"' not in html
+    for cls in PHONE_POPOVER_CLASSES:
+        assert cls in html
 
 
 def test_presets_step_and_back_to_replay_record_activity(demo_client, session, settings):
