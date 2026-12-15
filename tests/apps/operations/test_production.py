@@ -12,7 +12,9 @@ from zoneinfo import ZoneInfo
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from farmcore.apps.operations import production
 from farmcore.apps.operations import seed as ops_seed
+from farmcore.apps.operations.parcel_facts import Copper
 from farmcore.core import clock, logs
 from farmcore.main import create_app
 from tests.apps.advisor.review_fixtures import complete_station
@@ -114,7 +116,32 @@ def test_copper_tracker_sums_this_seasons_logged_copper_against_28_over_7_years(
     # 2 kg/ha + 1.5 kg/ha of a product with 20 % copper (stored cu_fraction 0.2) = 0.7 kg Cu/ha
     assert "P1" in tracker and "0.7 kg Cu/ha" in tracker
     assert "28 kg Cu/ha over 7 years" in tracker and "2018/1981" in tracker
-    assert "P2" in tracker and "no copper recorded" in tracker
+    # P2 has no copper: folded into the summary, never a row of its own.
+    assert "Other parcels: no copper recorded." in tracker and "P2" not in tracker
+
+
+def test_copper_tracker_all_parcels_no_copper_shows_one_line(client, session, settings, demo):
+    _setup(session, settings, demo)
+
+    tracker = _part(client.get("/operations/production").text, "copper")
+
+    assert "No copper recorded this season." in tracker
+    assert "P1" not in tracker and "P2" not in tracker
+    assert "Other parcels" not in tracker
+
+
+def test_copper_display_listed_rows_never_fold_an_unknown_or_unidentified_parcel() -> None:
+    rows = [
+        production.CopperRow("P1", "exact", Copper("exact", Decimal("0.7"))),
+        production.CopperRow("P2", "none", Copper("none")),
+        production.CopperRow("P3", "unknown", Copper("unknown")),
+        production.CopperRow("P4", "unidentified", None),
+    ]
+
+    listed, folded = production.copper_display(rows)
+
+    assert [r.alias for r in listed] == ["P1", "P3", "P4"]
+    assert folded == 1
 
 
 def test_admin_switches_the_mode_and_bad_values_are_refused(client, session, settings, demo):
@@ -172,7 +199,15 @@ def test_copper_tracker_cites_the_approval_extension_next_to_the_limit(
 
 def test_copper_long_parcel_names_keep_full_text_and_wrap_contract(client, session, settings, demo):
     # HTTP checks the layout contract; browser reflow remains a required separate check.
-    _setup(session, settings, demo)
+    products = _setup(session, settings, demo)
+    # One sprayed parcel so the row is listed (all-empty collapses into a single line, no rows).
+    _spray(
+        session,
+        demo,
+        products["copper-contact"],
+        datetime(2024, 5, 9, 8, tzinfo=PARIS),
+        key="layout",
+    )
     name = "UnbrokenParcelName" * 60
     demo.parcels[0].name = name
     session.commit()
@@ -183,5 +218,5 @@ def test_copper_long_parcel_names_keep_full_text_and_wrap_contract(client, sessi
     assert "min-w-0" in name_class
     assert "[overflow-wrap:anywhere]" in name_class
     assert 'class="shrink-0 tabular-nums"' in row
-    assert name in _text(row) and "no copper recorded" in _text(row)
+    assert name in _text(row) and "0.4 kg Cu/ha" in _text(row)
     assert "truncate" not in row and "overflow-hidden" not in row
