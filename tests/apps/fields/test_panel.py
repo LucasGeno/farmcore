@@ -472,8 +472,9 @@ def test_the_phone_fold_never_hides_the_desktop_panel(app_client, farms):
     """Review R1 (controller): folding is phone-only. The fold is a `data-collapsed` state on the
     panel that hides the facts only below lg (`max-lg:` utilities), never the `hidden`
     attribute, so widening to lg shows the facts and the desktop panel keeps its scroll, and
-    narrowing back finds the toggle's aria-expanded matching what the phone shows.
-    Static/template contract; the resize itself is not run here (no browser)."""
+    narrowing back finds the toggle's aria-expanded matching what the phone shows. R3: Farm today
+    starts folded on a phone (first paint) but a selected parcel and the `/fields/panel` fetch
+    start open. Static/template contract; the resize itself is not run here (no browser)."""
     body = app_client.get("/fields/panel").text
     tag = re.search(r"<div\b[^>]*data-panel-body[^>]*>", body)[0]
     classes = attr_class(tag)
@@ -482,11 +483,24 @@ def test_the_phone_fold_never_hides_the_desktop_panel(app_client, farms):
     assert 'aria-controls="map-panel-body"' in toggle and 'aria-expanded="true"' in toggle
     assert "lg:hidden" in attr_class(toggle)
 
+    # Farm today's first paint: folded (the aside carries data-collapsed, the toggle is false).
     page = app_client.get("/fields/").text
-    aside = attr_class(re.search(r"<aside\b[^>]*data-map-panel[^>]*>", page)[0])
+    aside_tag = re.search(r"<aside\b[^>]*data-map-panel[^>]*>", page)[0]
+    assert "data-collapsed" in aside_tag
+    page_toggle = re.search(r"<button\b[^>]*data-panel-toggle[^>]*>", page)[0]
+    assert 'aria-expanded="false"' in page_toggle
+    aside = attr_class(aside_tag)
     assert "group" in aside
     collapsed = {c for c in aside if "data-[collapsed]" in c}
     assert collapsed and all(c.startswith("max-lg:") for c in collapsed), collapsed
+
+    # A selected parcel opens expanded (no data-collapsed, the toggle is true).
+    _, _, mine, _ = farms
+    parcel_page = app_client.get("/fields/", params={"parcel": mine.id}).text
+    parcel_aside = re.search(r"<aside\b[^>]*data-map-panel[^>]*>", parcel_page)[0]
+    assert "data-collapsed" not in parcel_aside
+    parcel_toggle = re.search(r"<button\b[^>]*data-panel-toggle[^>]*>", parcel_page)[0]
+    assert 'aria-expanded="true"' in parcel_toggle
 
     js = (STATIC / "panel.js").read_text()
     fold = js[
