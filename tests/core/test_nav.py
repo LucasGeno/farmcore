@@ -53,7 +53,7 @@ def _labels(items: list[NavItem]) -> list[str]:
 def test_core_owns_the_farmer_group_and_extra_nav_keeps_its_group() -> None:
     nav = build_nav(FAKES, is_admin=False)
     assert _labels(nav["farmer"]) == ["Home", "Map", "Plan", "Activity"]
-    assert _labels(nav["apps"]) == ["Map", "Plan", "Activity", "All apps"]
+    assert _labels(nav["apps"]) == ["All apps"]
     assert _labels(nav["more"]) == ["Stations", "Diary", "KPIs", "Register"]
 
 
@@ -61,7 +61,7 @@ def test_core_farmer_shortcut_to_a_switched_off_app_is_dropped() -> None:
     visible = [m for m in FAKES if m.name != "plan"]
     nav = build_nav(visible, is_admin=False)
     assert _labels(nav["farmer"]) == ["Home", "Map", "Activity"]
-    assert _labels(nav["apps"]) == ["Map", "Activity", "All apps"]
+    assert _labels(nav["apps"]) == ["All apps"]
 
 
 def test_all_apps_ends_the_apps_group_for_everyone() -> None:
@@ -70,13 +70,25 @@ def test_all_apps_ends_the_apps_group_for_everyone() -> None:
     for admin in (False, True):
         nav = build_nav(fakes, is_admin=admin)
         assert [(i.label, i.path) for i in nav["apps"]] == [
-            ("Map", "/map/"),
-            ("Plan", "/plan/"),
-            ("Activity", "/activity/"),
             ("W", "/w/"),
             ("All apps", "/apps"),
         ]
         assert nav["admin"] == []
+
+
+def test_apps_group_omits_a_page_already_in_the_farmer_group() -> None:
+    core = Manifest(
+        name="core",
+        version="0.1.0",
+        extra_nav=(NavItem("Map", "/fields/", "farmer", 20, "map"),),
+    )
+    fields = Manifest(
+        name="fields", version="0.1.0", nav=("Map", "/fields/"), nav_group="apps", nav_order=20
+    )
+    nav = build_nav([core, fields], is_admin=False)
+    assert [(i.label, i.path) for i in nav["farmer"]] == [("Map", "/fields/")]
+    assert [(i.label, i.path) for i in nav["apps"]] == [("All apps", "/apps")]
+    assert [i.path for items in nav.values() for i in items].count("/fields/") == 1
 
 
 def test_admin_items_only_for_admins() -> None:

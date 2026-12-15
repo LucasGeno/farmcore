@@ -45,8 +45,9 @@ def test_empty_page_says_so(client, farm) -> None:  # noqa: F811
 
 def test_menu_has_an_activity_entry(client, farm) -> None:  # noqa: F811
     page = client.get("/activity/").text
-    side = page.split('id="nav-apps"', 1)[1].split("</div>", 1)[0]
-    assert 'href="/activity/"' in side
+    # Activity is a core "Your farm" shortcut, so the sidebar lists it once, not again under Apps.
+    side = page.split('id="navbar"', 1)[1].split("</nav>", 1)[0]
+    assert side.count('href="/activity/"') == 1
     assert 'href="/activity/" aria-current="page"' in page
 
 
