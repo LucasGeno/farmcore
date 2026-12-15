@@ -1,5 +1,5 @@
 """N4: Expert off keeps Home and Crop protection to what a farmer needs; Expert on adds the model
-internals. The priority why and the assumption labels stay in both modes."""
+internals, the priority why and the assumption labels."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_crop_protection_without_expert_has_status_priority_action_and_products_
     farm = _stage(session, settings, step)
     simple = html.unescape(client.get("/advisor/", params={"farm": farm.id}).text)
     assert simple.count('aria-label="priority 2 of 3: High"') == 3
-    assert "copper" in simple and "30 h" in simple and ASSUME in simple
+    assert "copper" in simple and "30 h" not in simple and ASSUME in simple
     assert "next window" in simple or "spray window open" in simple
     assert "<details" not in simple.split('id="by-decision"', 1)[1].split("</section>", 1)[0]
     assert "All advice (expert)" not in simple and "Downy mildew: risk" not in simple
@@ -56,6 +56,7 @@ def test_crop_protection_without_expert_has_status_priority_action_and_products_
     full = html.unescape(client.get("/advisor/", params={"farm": farm.id}).text)
     assert "All advice (expert)" in full and "Downy mildew: risk" in full
     assert full.count('aria-label="priority 2 of 3: High"') >= 3 and ASSUME in full
+    assert "30 h" in full
 
 
 @pytest.mark.parametrize("expert", [False, True])
