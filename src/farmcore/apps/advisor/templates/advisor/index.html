@@ -92,14 +92,22 @@
   </ul>
 </details>{% endif %}
 {% else %}
-<section aria-label="Parcels by model" class="mt-5 grid gap-4">
-  {% for r in parcels %}
-  <div id="advisor-parcel-{{ r.id }}" tabindex="-1" data-home-parcel="{{ r.alias }}" class="scroll-mt-20 focus:outline focus:outline-2 focus:outline-brand-700 min-w-0 rounded-xl border border-line bg-surface p-4">
-    <h2 class="font-semibold">{{ r.alias }} · {{ r.name }}</h2>
-    {% for view in model_views[r.id] %}{% include "advisor/_model_view.html" %}{% endfor %}
-    <a href="{{ workspace_links[r.id] }}" class="mt-2 inline-flex min-h-[44px] items-center font-semibold text-brand-700 underline">Open combined protection</a>
-  </div>
-  {% endfor %}
+<section aria-label="Parcels by model" class="mt-5 rounded-xl border border-line bg-surface">
+  <ul class="divide-y divide-line">
+    {% for r in parcels %}
+    <li id="advisor-parcel-{{ r.id }}" tabindex="-1" data-home-parcel="{{ r.alias }}" class="scroll-mt-20 focus:outline focus:outline-2 focus:outline-brand-700">
+      <a href="{{ workspace_links[r.id] }}" class="group flex min-h-[60px] items-center gap-3 px-4 py-2.5 transition-colors hover:bg-ground/60" aria-label="Open parcel Protection for {{ r.alias }} {{ r.name }}">
+        <span class="w-8 shrink-0 text-[13px] font-semibold text-muted">{{ r.alias }}</span>
+        <div class="min-w-0 flex-1">
+          <span class="block truncate font-semibold">{{ r.name }}</span>
+          {% for view in model_views[r.id] %}{% set show_label = false %}{% set show_rules = false %}{% include "advisor/_model_view.html" %}{% endfor %}
+        </div>
+        {{ icon("chevron-right", "h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5") }}
+      </a>
+      {% if expert %}<div class="px-4 pb-3">{% for view in model_views[r.id] %}{% include "advisor/_model_rules.html" %}{% endfor %}</div>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
 </section>
 {% endif %}
 {% endif %}
