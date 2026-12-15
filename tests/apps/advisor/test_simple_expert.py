@@ -36,7 +36,7 @@ def test_home_without_expert_hides_the_data_sources_slot(
     simple = client.get("/today/", params={"farm": farm.id}).text
     assert "/advisor/today?view=attention" in simple and "/forecast/today" in simple
     assert "/fields/today" in simple and "/activity/today" in simple
-    assert "/data-sources/today" not in simple and ">Data sources</summary>" not in simple
+    assert "/data-sources/today" not in simple and ">Data sources</span>" not in simple
     client.cookies.set("expert", "1")
     assert "/data-sources/today" in client.get("/today/", params={"farm": farm.id}).text
 
