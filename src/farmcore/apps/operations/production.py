@@ -68,6 +68,20 @@ class CopperRow:
     name: str
     copper: Copper | None  # None: no copper claim either way (unidentified products only)
 
+    @property
+    def is_no_copper(self) -> bool:
+        """This row's tracker value renders exactly "no copper recorded" (`parcel_facts`: a
+        `none` Copper). Every other value — an amount, at-least, unknown, or no claim — differs."""
+        return self.copper is not None and self.copper.state == "none"
+
+
+def copper_display(rows: list[CopperRow]) -> tuple[list[CopperRow], int]:
+    """(rows to list, folded count). Parcels whose value is "no copper recorded" collapse into
+    one summary line; a parcel with any other value stays listed, so an unknown or unidentified
+    parcel is never folded away."""
+    listed = [r for r in rows if not r.is_no_copper]
+    return listed, len(rows) - len(listed)
+
 
 def offers(products: list[SprayItem], current: str) -> tuple[list[Offer], list[Offer]]:
     """(offered, withheld) for the mode: organic withholds every product without a source."""
@@ -97,10 +111,12 @@ def view(repo: ScopedRepository, now: datetime, tz: str) -> dict:
     farm = repo.get(Farm, repo.farm_id, scope=SCOPE)
     current = mode(farm)
     offered, withheld = offers(spray_items.items_for_farm(repo, scope=SCOPE), current)
+    copper, no_copper = copper_display(copper_rows(repo, now, tz))
     return {
         "mode": current,
         "offered": offered,
         "withheld": withheld,
-        "copper": copper_rows(repo, now, tz),
+        "copper": copper,
+        "no_copper": no_copper,
         "season": now.astimezone(ZoneInfo(tz)).year,
     }

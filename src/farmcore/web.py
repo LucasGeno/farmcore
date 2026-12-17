@@ -17,7 +17,7 @@ from jinja2 import ChoiceLoader, FileSystemLoader, pass_context
 from jinja2.runtime import Context
 from starlette.responses import HTMLResponse
 
-from farmcore.core.model_spec import KindValidation, kind_validation
+from farmcore.core.model_spec import VALIDATION_LEVELS, KindValidation, kind_validation
 from farmcore.core.nav import active_path, build_nav
 from farmcore.core.navigation import map_read_url as _map_read_url
 from farmcore.core.navigation import resolved_url
@@ -106,6 +106,15 @@ def model_validation(context: Context, kind: str) -> KindValidation | None:
     return kind_validation(manifests, kind)
 
 
+def validation_label(level: str) -> str:
+    """The display label for a validation level key, falling back to the key itself.
+
+    The badge derives its words from the level rather than a stored `label`, so a result stamped
+    before a label changed still shows the current wording.
+    """
+    return VALIDATION_LEVELS.get(level, level)
+
+
 templates = Jinja2Templates(directory=template_dirs()[0])
 templates.env.loader = ChoiceLoader([FileSystemLoader(d) for d in template_dirs()])
 templates.env.filters["local"] = local
@@ -113,6 +122,7 @@ templates.env.globals["farm_url"] = farm_url
 templates.env.globals["map_read_url"] = map_read_url
 templates.env.globals["resolved_farm_url"] = resolved_farm_url
 templates.env.globals["model_validation"] = model_validation
+templates.env.globals["validation_label"] = validation_label
 
 
 def operator_authenticated(request: Request) -> bool:
@@ -165,6 +175,53 @@ def render_needs_app(
     )
 
 
+_NAV_LEVEL = {"any": 0, "member": 1, "owner": 2}
+
+
+def _nav_level(principal, farm_id: int | None, operator: bool) -> int:
+    """The viewer's access level (0..2) for nav gating: the installation operator or a farm
+    owner = 2, an active member of the selected farm = 1, anyone else (the anonymous demo
+    visitor, or a member of another farm only) = 0."""
+    if operator:
+        return 2
+    if principal is None:
+        return 0
+    role = principal.memberships.get(farm_id)
+    if role == "owner":
+        return 2
+    return 1 if role else 0
+
+
+def nav_access_level(request: Request) -> int:
+    """The highest nav_access level the current viewer may open (0..2): for the shell nav and the
+    Apps page tiles. `is_admin` callers still skip filtering so admin-only links survive."""
+    from farmcore.core.identity import principal_for
+
+    return _nav_level(
+        principal_for(request),
+        getattr(request.state, "selected_farm_id", None),
+        operator_authenticated(request),
+    )
+
+
+def nav_link_openable(path: str, access: str, level: int, *, admin: bool) -> bool:
+    """Whether a nav link (a sidebar entry or an Apps tile) renders for this viewer."""
+    if admin:
+        return True
+    if path.rstrip("/") == "/chat":  # the operator's audit page is admin-only
+        return False
+    return _NAV_LEVEL[access] <= level
+
+
+def _nav_visible(item, principal, level: int) -> bool:
+    """Whether a sidebar `item` renders for this viewer. A signed-in member's browser is refused
+    `/apps` at the HTTP boundary (privacy.py), so that link hides for members but not for the
+    anonymous demo visitor, who may open the grid read-only."""
+    if principal is not None and item.path.rstrip("/") == "/apps":
+        return False
+    return nav_link_openable(item.path, item.access, level, admin=False)
+
+
 def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     """Render a template with the shell context: `manifests` (the visible apps: loaded and not
     switched off), `is_admin`, `expert`, and the grouped `nav` with the item matching the current
@@ -176,17 +233,10 @@ def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     manifests = visible_manifests(request)
     admin = is_admin(request)
     nav = build_nav(manifests, is_admin=admin)
-    if principal and not admin:
+    if not admin:
+        level = _nav_level(principal, farm_id, operator_authenticated(request))
         nav = {
-            group: [
-                item
-                for item in items
-                if item.path.rstrip("/") not in {"/chat", "/apps", "/demo"}
-                and (
-                    item.path.rstrip("/") != "/share"
-                    or principal.memberships.get(farm_id) == "owner"
-                )
-            ]
+            group: [item for item in items if _nav_visible(item, principal, level)]
             for group, items in nav.items()
         }
     path = request.url.path

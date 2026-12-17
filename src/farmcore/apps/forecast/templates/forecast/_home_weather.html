@@ -5,7 +5,7 @@
   {% if run %}
   <ol data-weather-strip class="relative flex gap-1 overflow-x-auto pb-1">
     {% for d in days %}<li data-weather-day="{{ d.day }}" class="min-w-[3.6rem] flex-1">
-      <a href="{{ farm_url('/forecast/plan?day=' ~ d.day ~ '#plan-day-' ~ d.day) }}" class="flex min-h-[44px] flex-col items-center gap-0.5 rounded-lg border border-line px-0.5 py-2 text-center text-[11px] leading-tight hover:bg-brand-50">
+      <a href="{{ farm_url('/forecast/plan?day=' ~ d.day ~ '#plan-day-' ~ d.day) }}" class="flex min-h-[44px] flex-col items-center gap-0.5 rounded-lg px-0.5 py-2 text-center text-[11px] leading-tight hover:bg-brand-50">
         <span class="font-semibold">{{ d.label.split(' · ')[0] if ' · ' in d.label else d.label.split(' ')[0] }}</span>
         {% if d.has_data and d.rain.value is not none %}{{ icon('rain' if d.rain.value > 0 else 'dry', 'h-5 w-5 text-brand-700') }}{% else %}<span class="h-5 leading-5 text-muted">—</span>{% endif %}
         <span><span class="sr-only">Rain </span>{% if d.has_data and d.rain.value is not none %}{{ '%.1f'|format(d.rain.value) }} mm{% if d.rain.known < d.expected %}*<span class="sr-only">partial data</span>{% endif %}{% else %}—{% endif %}</span>

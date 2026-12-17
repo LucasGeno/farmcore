@@ -1,5 +1,6 @@
 {% extends "core/base.html" %}
 {% from "core/_parcel_shape.html" import parcel_shape with context %}
+{% from "core/_icons.html" import icon %}
 {% from "fields/_parcel_aerial.html" import parcel_aerial with context %}
 {% from "core/_fragment.html" import fragment_slot %}
 {% block title %}{{ parcel.alias }} · Parcels · farmcore{% endblock %}
@@ -41,8 +42,10 @@
 <a href="{{ section.fallback_url }}" class="inline-flex min-h-[44px] items-center font-semibold text-brand-700">Open {{ section.label }} full page</a>
 </section>
 {% endif %}
-<details data-parcel-metadata class="mt-4 rounded-xl border border-line bg-surface p-4"{% if expert %} open{% endif %}>
-<summary class="min-h-[44px] cursor-pointer font-semibold">Crop details and aerial</summary>
+<details data-parcel-metadata class="group mt-4 rounded-xl border border-line bg-surface px-4 py-1"{% if expert %} open{% endif %}>
+<summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+  <span>Crop details and aerial</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+</summary>
 <section aria-labelledby="crop-heading" class="mt-4 rounded-xl border border-line bg-surface p-4">
 <h3 id="crop-heading" class="font-semibold">Crop details</h3>
 <p class="mt-1 text-sm text-muted">Current stored metadata</p>

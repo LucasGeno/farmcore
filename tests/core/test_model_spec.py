@@ -32,7 +32,7 @@ from farmcore.apps.review import recommendations
 from farmcore.apps.review import tools as review_tools
 from farmcore.apps.share import service as share
 from farmcore.apps.share.service import shared_advice
-from farmcore.core import assessments
+from farmcore.core import assessments, registry
 from farmcore.core.access import ScopedRepository, ensure_owner_grant
 from farmcore.core.app_manifest import MANIFEST as CORE
 from farmcore.core.clock import set_replay
@@ -49,6 +49,7 @@ from farmcore.core.model_spec import (
 from farmcore.core.registry import resolve_order
 from farmcore.core.seed import ensure_default_farm
 from farmcore.core.timeline import post_event
+from farmcore.web import templates
 from tests.apps.advisor.review_fixtures import complete_station
 from tests.apps.chat.assistant.toolkit import tool_context
 from tests.apps.operations.conftest import make_parcel
@@ -294,7 +295,7 @@ def test_a_result_keeps_the_level_stamped_when_it_was_computed(client, session, 
     legacy = {k: v for k, v in advice.props.items() if k != "model_validation"}
     assert card_level(legacy)["model_validation"] == {
         "level": "unvalidated",
-        "label": "Unvalidated",
+        "label": "Not field-tested",
         "models": [],
         "about": "/models?kind=advisor.spray",
     }
@@ -313,7 +314,7 @@ def test_about_this_model_is_generated_from_its_spec_and_open_to_a_recipient(
         "https://doi.org/10.3390/microorganisms11010073",
         "Host VITVI · PLASVI",
         "From BBCH 13",
-        "Unvalidated",
+        "Not field-tested",
         "not yet checked against observed disease records",
     ):
         assert needle in page, needle
@@ -340,3 +341,33 @@ def test_about_this_model_is_generated_from_its_spec_and_open_to_a_recipient(
     href = re.search(r'<a href="([^"]+)" data-validation="unvalidated"', shared)
     assert href, "badge on the recipient's view"
     assert browser.get(html.unescape(href.group(1))).status_code == 200
+
+
+def _render_badge(stored: dict | None = None, link: bool = True) -> str:
+    """The badge macro rendered with the real loaded apps (no database)."""
+    macro = templates.env.from_string(
+        '{% from "core/_validation.html" import validation_badge with context %}'
+        "{{ validation_badge('advisor.spray', link=link, stored=stored) }}"
+    )
+    return macro.render(manifests=registry.discover(), link=link, stored=stored)
+
+
+def test_the_unvalidated_badge_says_not_field_tested_and_explains_it():
+    body = _render_badge()
+    assert 'data-validation="unvalidated"' in body
+    assert 'href="/models?kind=advisor.spray"' in body
+    assert "Not field-tested" in body
+    assert "The model behind this advice has not been checked against field results yet." in body
+
+
+def test_a_stored_result_with_the_old_label_renders_the_new_wording():
+    stored = {
+        "level": "unvalidated",
+        "label": "Unvalidated",  # the word written before this copy change
+        "models": ["advisor.downy_3_10"],
+        "about": "/models?kind=advisor.spray",
+    }
+    body = _render_badge(stored=stored)
+    assert 'data-validation="unvalidated"' in body
+    assert "Not field-tested" in body
+    assert "Unvalidated" not in body

@@ -5,11 +5,11 @@
 {% from "core/_icons.html" import icon %}
 {% macro parcel_aerial(parcel_id, prefix="parcel", url=none) -%}
 {% set url = url if url is not none else farm_url('/fields/parcels/' ~ parcel_id ~ '/aerial') %}
-<details data-aerial-disclosure class="mt-4 rounded-xl border border-line bg-surface p-4">
-  <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 font-semibold">
-    Aerial view {{ icon("chevron-down", "h-4 w-4") }}
+<details data-aerial-disclosure class="group mt-4 rounded-xl border border-line bg-surface px-4 py-1">
+  <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-3 font-semibold">
+    <span>Aerial view</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
   </summary>
-  <div class="mt-3">
+  <div class="mt-3 pb-4">
     {{ fragment_slot(prefix ~ '-aerial-' ~ parcel_id, "Aerial view", url, trigger="toggle[event.target.open] from:closest details once", initially_busy=false) }}
     <a href="{{ url }}" class="mt-2 inline-flex min-h-[44px] items-center text-sm text-brand-700 underline">Open aerial view full page</a>
   </div>

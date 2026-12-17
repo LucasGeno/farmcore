@@ -19,7 +19,6 @@
   </div>
   <p id="lead" class="mt-3 text-[18px] font-semibold sm:text-[20px] leading-snug">{{ advice.lead }}</p>
   <p id="headline" class="mt-2 text-[13px] text-muted">{{ advice.headline }}</p>
-  {% if advice.id is not none %}<p data-config-version class="mt-2 text-sm text-muted">{% if advice.config_version.status == 'legacy-unversioned' %}Legacy · unversioned parameters{% else %}Parameter version {{ advice.config_version.id }} · {{ advice.config_version.status }}. Human opinion is not proof of field accuracy.{% endif %}</p>{% endif %}
   {% if advice.priority %}
   <div class="mt-3 flex flex-col items-start gap-1" data-fact="priority">
     <span class="text-[13px] text-muted">Spraying priority</span>
@@ -44,9 +43,11 @@
 {% if advice.id is not none %}
 {% if advice.checklist %}
 {% if advice.checklist|selectattr("met", "none")|list %}<p class="mt-3 text-sm text-wait">Some downy mildew checks have no data. Review the checks below.</p>{% endif %}
-<details data-advice-checklist class="mt-4 rounded-xl border border-line bg-surface p-4"{% if expert %} open{% endif %}>
-<summary class="min-h-[44px] cursor-pointer font-semibold">Downy mildew checks</summary>
-{% call card("mt-4", {"aria-labelledby": "checklist-title"}) %}
+<details data-advice-checklist class="group mt-4 rounded-xl border border-line bg-surface px-4 py-1"{% if expert %} open{% endif %}>
+<summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+  <span>Downy mildew checks</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+</summary>
+{% call card("mt-4 mb-4", {"aria-labelledby": "checklist-title"}) %}
   {{ h2("checklist-title", "Downy mildew check (3-10 rule)") }}
   <ul id="checklist" class="mt-3 divide-y divide-line">
     {% for c in advice.checklist %}
@@ -136,6 +137,7 @@
 
 <details id="why"{% if expert %} open{% endif %} class="group mt-4 rounded-xl border border-line bg-surface p-4 sm:p-5">
   <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 font-semibold">Details: every rule, threshold and source {{ icon("chevron-down", "h-4 w-4 text-muted transition-transform group-open:rotate-180") }}</summary>
+  <p data-config-version class="mt-2 text-sm text-muted">{% if advice.config_version.status == 'legacy-unversioned' %}Legacy · unversioned parameters{% else %}Parameter version {{ advice.config_version.id }} · {{ advice.config_version.status }}. Human opinion is not proof of field accuracy.{% endif %}</p>
   <p class="mt-1 text-[13px] text-muted">What the advisor checked, the threshold it compared with and where that threshold comes from. {{ assumed() }} marks a default awaiting agronomist confirmation.</p>
   <div class="fc-why mt-2 overflow-x-auto">
     <table class="min-w-full border-collapse text-sm">

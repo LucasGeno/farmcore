@@ -54,6 +54,8 @@ registers it.
   never ranked and never a farm's product rows or ids, so the catalog move does not change it.
 - `model_validation` (`{level, label, models, about}`) was added to v1 the day it was registered, an additive
   key: the validation level stamped when the advice was computed (see "Added keys" below).
+  Since 2026-12-12 the `unvalidated` level's `label` reads `Not field-tested` (before:
+  `Unvalidated`). Read `level`, not the wording.
 - `headline` and the reasons' `verdict` are text for people. Advice computed since 2026-11-22
   words a downy result with no infection event as `No action: no infection event detected` and
   `no infection event detected` (before: `No action: no infection risk` and `no risk`); stored
