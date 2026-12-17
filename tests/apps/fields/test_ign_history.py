@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -87,7 +88,15 @@ def test_demo_parcel_panel_shows_stable_history_with_attribution(demo, tmp_path)
 
     body = _panel(farm, parcel, client)
 
-    assert "<details" in body and "Demo parcel history</summary>" in body
+    assert "<details" in body and "Demo parcel history</span>" in body
+    summary = next(
+        m.group(0)
+        for m in re.finditer(r"<summary\b[^>]*>(.*?)</summary>", body, re.S)
+        if "Demo parcel history" in m.group(1)
+    )
+    assert "list-none" in summary and "group-open:rotate-180" in summary
+    details = re.search(r"<details\b[^>]*data-ign-history[^>]*>", body).group(0)
+    assert "group" in re.search(r'class="([^"]*)"', details).group(1).split()
     assert "compared with the 2024 demo outline" in body
     assert "2022" in body and "2023" in body
     assert body.count("100% overlap at comparison precision") == 2

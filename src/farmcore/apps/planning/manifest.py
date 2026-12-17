@@ -27,6 +27,7 @@ MANIFEST = Manifest(
     nav_group="apps",
     nav_order=15,
     nav_icon="calendar",
+    nav_access="member",
     icon="clipboard",
     color="wait",
     keywords={

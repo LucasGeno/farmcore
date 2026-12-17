@@ -17,7 +17,7 @@
       {% if mode == 'replay' %}<span class="rounded-full bg-amber-300 px-1.5 py-0.5 text-[11px] font-semibold uppercase leading-none text-amber-950">Replay</span>{% endif %}
       <svg class="h-4 w-4 text-white/70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </summary>
-    <div class="absolute right-0 z-[1200] mt-2 w-max max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-line bg-surface p-4 text-ink shadow-xl">
+    <div class="absolute right-0 z-[1200] mt-2 w-max max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-line bg-surface p-4 text-ink shadow-xl max-sm:fixed max-sm:inset-x-4 max-sm:top-14 max-sm:w-auto max-sm:max-w-none">
       <p class="flex flex-wrap items-center gap-2">
         <span class="rounded px-2 py-0.5 text-xs font-semibold uppercase {{ 'bg-amber-100 text-amber-800' if mode == 'replay' else 'bg-emerald-100 text-emerald-800' }}">{{ mode }}</span>
         <span class="text-stone-600">{{ 'Replaying a past season' if mode == 'replay' else 'Live time' }} ({{ tz }})</span>
@@ -51,7 +51,7 @@
       </details>
       {% endif %}
       {% endif %}
-      <p class="max-w-xs text-[13px] text-muted">We replay a past season so you can see the advice as it happened. {% if is_admin %}<a href="/demo/" class="underline">The administrator steps this clock to replay the season</a>{% else %}The administrator steps this clock to replay the season{% endif %}.</p>
+      <p class="max-w-xs text-[13px] text-muted">We replay a past season so you can see the advice as it happened.{% if is_admin %} <a href="/demo/" class="underline">The administrator steps this clock to replay the season</a>.{% endif %}</p>
     </div>
   </details>
 </div>

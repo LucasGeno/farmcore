@@ -274,6 +274,9 @@
       badge.dataset.validation = v.level;
       badge.title = "Model validation: " + v.label;
       badge.lastChild.textContent = v.label;
+      // The template's screen-reader line explains `unvalidated` only; drop it for other levels.
+      var why = badge.querySelector(".sr-only");
+      if (why && v.level !== "unvalidated") why.remove();
       return badge;
     }
 

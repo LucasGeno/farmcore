@@ -37,10 +37,13 @@
       {%- if panel.farm_name %}<p class="truncate text-[13px] text-muted">{{ panel.farm_name }}</p>{% endif %}
       {%- endif %}
     </div>
-    {#- Phone only: fold the sheet down to this header so the map is free. -#}
-    <button type="button" data-panel-toggle aria-expanded="true" aria-controls="map-panel-body"
+    {#- Phone only: fold the sheet down to this header so the map is free. Farm today starts
+        folded on a phone (`panel_folded`, set by map.html); the `/fields/panel` fetch and the
+        parcel panel start open. -#}
+    {%- set folded = panel.kind == "farm" and (panel_folded | default(false)) %}
+    <button type="button" data-panel-toggle aria-expanded="{{ 'false' if folded else 'true' }}" aria-controls="map-panel-body"
             class="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-muted hover:bg-ground lg:hidden">
-      <span class="sr-only">Show or hide details</span>{{ icon("chevron-down", "h-5 w-5 transition-transform motion-reduce:transition-none") }}
+      <span class="sr-only">Show or hide details</span>{{ icon("chevron-down", "h-5 w-5 transition-transform motion-reduce:transition-none", "transform:rotate(180deg)" if folded else "") }}
     </button>
     {%- if panel.parcel %}
     <a href="{{ panel.close_url }}" data-panel-close aria-label="Close {{ panel.parcel.alias }} panel"
