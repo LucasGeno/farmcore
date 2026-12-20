@@ -33,7 +33,6 @@ from typing import Any
 ACTIONS = ("spray", "wait")
 LABELS = {1: "Due", 2: "High", 3: "Urgent"}
 UNCOVERED_HOURS = 24  # assumption, agronomist to confirm
-ASSUMPTION_TEXT = "assumption, agronomist to confirm"
 
 
 @dataclass(frozen=True)

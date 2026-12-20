@@ -307,7 +307,6 @@ def display(quote: str) -> str:
 
 # --- "Tested on N seasons" (Season & impact, Simple view): one compact row per season ---------
 
-TESTED_TITLE = "seasons"
 CHECK_CONSISTENT = "consistent"
 CHECK_NOT_CONSISTENT = "not consistent"
 CHECK_NOT_COMPARABLE = "not comparable"

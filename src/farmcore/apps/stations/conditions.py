@@ -33,7 +33,6 @@ WIND_MARGINAL_KMH = 12.0
 # rain-fastness (often 1-6 h); 2 h after the spray hour is a simplification for every product.
 WASH_OFF_HOURS = 2
 
-STATES = ("good", "marginal", "no", "unknown")
 GLYPHS = {"good": "✓", "marginal": "~", "no": "✕", "unknown": "?"}
 WORDS = {
     "good": "Dry, light wind",
