@@ -108,8 +108,8 @@ class MigrationFailed(MigrateError):
 
 
 class ServerBusy(MigrateError):
-    """Another session (a restore or migrate) kept a server catalog, `pg_database` or the role
-    catalog `pg_authid`, locked for longer than `LOCK_TIMEOUT`; the transaction that waited
+    """Another session kept a server catalog, usually `pg_database` (a restore or migrate) or the
+    role catalog `pg_authid`, locked for longer than `LOCK_TIMEOUT`; the transaction that waited
     changed nothing."""
 
     def __init__(self) -> None:

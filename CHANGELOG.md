@@ -4,9 +4,10 @@ Notable changes for operators and app authors. Newest first.
 
 ## Unreleased
 
-- `farmcore restore` now refuses with "the server is busy" when another session holds the server's role
-  catalog past the 5-second lock limit. It used to end in a raw database traceback. Nothing is
-  restored and the staging copy and loader role are removed, so it can simply be run again.
+- `farmcore restore` now refuses with "the server is busy" when another session holds the server's
+  role catalog for over 5 seconds while restore creates its loader role. It used to end in a raw
+  database traceback. Nothing is restored, and the staging copy and loader role are removed, so it
+  can simply be run again.
 - With `MCP_OAUTH_ENABLED`, the MCP 401 challenge now names `scope`: the read scopes an
   authorization request naming none gets (never `advice:read` or `drafts:propose`). Clients
   such as Claude Code and Codex then ask for least privilege instead of every supported scope.
