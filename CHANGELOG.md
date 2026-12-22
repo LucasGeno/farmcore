@@ -4,6 +4,9 @@ Notable changes for operators and app authors. Newest first.
 
 ## Unreleased
 
+- PyAV 19.0.2 (was 19.0.1, withdrawn from PyPI). Some audio files with an unusual channel layout,
+  such as 7.1 AIFF, crashed the whole process while being decoded. Ordinary voice notes were not
+  affected.
 - `farmcore restore` now refuses with "the server is busy" when another session holds the server's
   role catalog for over 5 seconds while restore creates its loader role. It used to end in a raw
   database traceback. Nothing is restored, and the staging copy and loader role are removed, so it

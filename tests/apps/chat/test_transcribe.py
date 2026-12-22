@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from farmcore.apps.chat.transcribe import (
     FakeTranscriber,
     Transcript,
     WhisperTranscriber,
+    decode_audio,
     initial_prompt,
 )
 from farmcore.settings import Settings
@@ -56,6 +58,39 @@ def test_whisper_does_not_load_the_model_until_first_use():
     # A model name that cannot exist: constructing must not touch disk or network.
     transcriber = WhisperTranscriber(Settings(_env_file=None, whisper_model="no-such-model"))
     assert transcriber.model_name == "no-such-model"
+
+
+def test_a_telegram_voice_note_decodes_to_16_khz_mono(tmp_path):
+    """Telegram sends OGG/Opus at 48 kHz: a second of tone must come out whole and audible."""
+    import av
+    import numpy as np
+
+    path = tmp_path / "note.ogg"
+    tone = (0.5 * 32767 * np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)).astype(np.int16)
+    with av.open(str(path), mode="w", format="ogg") as container:
+        stream = container.add_stream("libopus", rate=48000, layout="mono")
+        frame = av.AudioFrame.from_ndarray(tone.reshape(1, -1), format="s16", layout="mono")
+        frame.sample_rate = 48000
+        container.mux([*stream.encode(frame), *stream.encode(None)])
+
+    audio = decode_audio(path)
+
+    assert audio.dtype == np.float32 and audio.ndim == 1
+    assert abs(len(audio) - 16000) < 800
+    middle = audio[4000:12000]
+    assert 0.3 < np.sqrt(np.mean(middle**2)) < 0.4  # a half-scale sine
+    peak = np.argmax(np.abs(np.fft.rfft(middle))) * 16000 / len(middle)
+    assert abs(peak - 440) < 5
+
+
+def test_audio_with_a_custom_channel_layout_does_not_abort_the_process():
+    """PyAV 19.0.0 and 19.0.1 freed such a layout twice (PyAV #2444) and killed the process, so
+    this runs in a child."""
+    code = "import av; a = av.AudioLayout('FR+FL'); b = av.AudioLayout(a); del a; del b"
+
+    child = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert child.returncode == 0, child.stderr
 
 
 def _cached_model() -> str | None:
