@@ -8,7 +8,8 @@ from typing import Any
 
 from farmcore.hosting.inventory import Declaration, DomainPolicy, read_inventory
 
-# The named volumes of docker-compose.yml, which Compose prefixes with the project name.
+# The named volumes of docker-compose.yml, which Compose prefixes with the project name; not the
+# one that only a service behind a profile mounts, since a fleet starts none of those.
 _COMPOSE_VOLUMES = ("backups", "pgdata", "whisper-cache")
 
 

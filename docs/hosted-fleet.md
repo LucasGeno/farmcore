@@ -46,7 +46,7 @@ installation or the reverse.
 
 The plan is JSON on standard output, the same bytes for the same inventory. It describes the
 **declaration, not live health**: nothing is read but the inventory folder, so it needs no
-database or credentials and starts no process. Secret references are never opened, and the
+database, credentials or Docker. Secret references are never opened, and the
 plan lists only their names. A refusal exits 1 with no plan and lists every problem by file, field
 or line (the first 50). It never repeats a value or an unknown key, so a secret pasted in the wrong
 place stays out of terminals and logs.
@@ -70,10 +70,14 @@ needs a Docker Compose that can parse the stock file; this was tested with 2.40.
 
 `apply` starts the database, pauses external effects and reads that back, migrates, and only then
 starts the app and the worker, so an installation never runs unpaused, even if the apply is killed
-halfway. After that the setting is yours: a repeated apply reports what `farmcore effects` says and does not pause again.
+halfway. After that the setting is yours: a repeated apply reports what `farmcore effects` says and
+does not pause again.
+
 Telegram, the AI extractor and voice stay off, no weather or field-lookup key is set, and the clock
 stays on replay; the generated env file sets none of them. The worker runs, but on a replay clock it
-plans no live work, and while effects are paused it sends nothing. `PUBLIC_BASE_URL` is `https://<domain>`. Routing, certificates and DNS are
+plans no live work, and while effects are paused it sends nothing.
+
+`PUBLIC_BASE_URL` is `https://<domain>`. Routing, certificates and DNS are
 yours to set up; `apply` publishes the app on the declared binding and touches nothing else.
 
 An installation runs the stock file's `db`, `migrate`, `app`, `worker` and `backup`. The services
@@ -105,7 +109,8 @@ answering with the saved installation id, release and Alembic heads and state `o
 container having the declared image, limits, its own network alone and exactly the declared
 binding. `/health` says nothing about the worker, and Docker has no health check for it: a worker
 that runs but is stuck still counts as running. `backup` is not part of `ready`: its image, limits and
-network are checked, not whether it runs or writes backups. Creation is not readiness. A healthy-looking answer that disagrees with the saved identity is `not ready`.
+network are checked, not whether it runs or writes backups. Creation is not readiness. A
+healthy-looking answer that disagrees with the saved identity is `not ready`.
 
 ### Repeating, stopping and retrying
 

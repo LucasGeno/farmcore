@@ -481,9 +481,13 @@ def test_a_hostile_allowlist_suffix_is_refused_without_repeating_it(
 
 # Runs the real command in its own interpreter. An audit hook sees what the process really does
 # (sockets, subprocesses, opened paths), not which internal functions it calls: the first
-# forbidden event ends the process with exit 99.
+# forbidden event ends the process with exit 99. `croniter`, which every farmcore command loads
+# with the task queue, asks the system's `file` about the Python binary when first imported
+# (`platform.architecture`): imported ahead of the hook, so that all the rest is still watched.
 AUDITED = """
 import os, sys
+
+import croniter
 
 SECRETS = sys.argv[1]
 FORBIDDEN = {
@@ -644,10 +648,13 @@ def test_the_fleet_commands_are_listed_in_help(terminal: dict[str, str]) -> None
 
 
 def test_the_planned_volumes_are_the_ones_compose_declares(tmp_path: Path) -> None:
+    """But for the one that only `openmeteo` mounts: a fleet starts no service behind a profile."""
     compose = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    assert compose["services"]["openmeteo"]["profiles"]
+    always = set(compose["volumes"]) - {"openmeteo-data"}
     plan = json.loads(_plan(_inventory(tmp_path, _declaration()), *TEST_MODE).stdout)
     assert plan["installations"][0]["volumes"] == [
-        f"farmcore-fleet-alpha_{volume}" for volume in sorted(compose["volumes"])
+        f"farmcore-fleet-alpha_{volume}" for volume in sorted(always)
     ]
 
 
