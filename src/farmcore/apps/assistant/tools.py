@@ -3,12 +3,13 @@
 from datetime import date
 
 from farmcore.apps.forecast.planning import plan_days
-from farmcore.core.tools import ToolContext, ToolResult, ToolSpec
+from farmcore.core.tools import ToolContext, ToolResult, ToolSpec, object_schema
 
 PLAN = ToolSpec(
     name="assistant_plan",
     description="The next seven days of stored forecast weather, with this browser's availability.",
-    params={},
+    params=object_schema(),
+    effect="read",
     func="farmcore.apps.assistant.tools:plan",
     scope="stations:read",
     keywords=(
@@ -26,7 +27,9 @@ def plan(ctx: ToolContext, busy_days: tuple[str, ...] = ()) -> ToolResult:
     view = plan_days(ctx.repo, ctx.now, str(ctx.tz), {date.fromisoformat(d) for d in busy_days})
     links = (("Open Plan", "/forecast/plan"),)
     days = [{k: d[k] for k in ("day", "grade", "reason")} for d in view["days"][:7]]
-    lines = ["Weather only · next seven days; not treatment clearance. Browser busy days included."]
+    lines = [
+        "Weather only · next seven days; not treatment clearance. Farm availability for members."
+    ]
     if view["unavailable"]:
         lines.append(view["unavailable"])
     if view["run"]:

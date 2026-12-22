@@ -13,6 +13,7 @@ MANIFEST = Manifest(
     depends=("fields", "operations"),
     # logs:read: the sprays that use stock; fields:read: parcel areas for per-hectare doses.
     scopes=("logs:read", "fields:read"),
+    resource_scopes=(("inventory_stock", ("logs:read",)),),
     models=("farmcore.apps.inventory.models",),
     routes=("farmcore.apps.inventory.routes:router",),
     seed="farmcore.apps.inventory.seed:seed",
@@ -23,5 +24,13 @@ MANIFEST = Manifest(
     nav_group="apps",
     nav_order=25,
     nav_icon="leaf",
+    icon="box",
+    color="wait",
+    keywords={
+        "en": ("inventory", "stock", "product"),
+        "fr": ("stock", "inventaire", "produit"),
+        "es": ("inventario", "stock", "producto"),
+        "it": ("inventario", "scorte", "prodotto"),
+    },
     maturity="alpha",
 )

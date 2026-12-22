@@ -49,7 +49,7 @@ def spray(session, farm, parcels, products, ts, key, doses=None):
         ts_start=ts,
         ts_end=None,
         quantities=[
-            logs.QuantityInput("rate", Decimal(dose), "kg/ha", product_id=products[k].id)
+            logs.QuantityInput("rate", Decimal(dose), "kg/ha", catalog_item_id=products[k].id)
             for k, dose in (doses or {"copper-contact": "2"}).items()
         ],
         source=logs.SourceInput("voice", f"tg:map:{key}", {}, 0.9, logs.RANK_VOICE),
@@ -97,6 +97,12 @@ def test_farm_section_without_sprays(client, session, settings, demo) -> None:
     assert resp.text.lstrip().startswith("<section")
     assert "<html" not in resp.text
     assert "No confirmed spray yet" in text(resp)
+    # The empty register collapses to one muted link: no heading, no separate register link.
+    assert "Last confirmed spray" not in text(resp)
+    assert "Open the spray register" not in resp.text
+    links = hrefs(resp)
+    assert len(links) == 1 and "/operations/register" in links[0]
+    assert 'hx-get="/operations/map/farm' in resp.text  # still polls, so a new spray appears
 
 
 def test_farm_section_names_the_latest_spray_as_the_register_lists_it(client, f1) -> None:

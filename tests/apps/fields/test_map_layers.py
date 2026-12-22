@@ -136,12 +136,13 @@ def test_advisor_switched_off_the_parcel_list_keeps_alias_and_name_only(client, 
 
 @pytest.mark.parametrize("path", PAGES)
 def test_weather_switched_off_has_no_weather_chip(client, seeded, path):
+    # Crop protection needs Weather: with Weather off it is off too, as at the next start.
     _switch_off(seeded, "stations")
 
     page = client.get(path).text
 
-    assert _layers(page) == _expected_layers(path, seeded, ADVICE)
-    assert set(_chips(page)) == {"advice"}
+    assert _layers(page) == _expected_layers(path, seeded)
+    assert set(_chips(page)) == set()
     assert "/stations/layer.geojson" not in page
 
 
@@ -278,6 +279,24 @@ def test_the_phone_parcel_list_cannot_grow_wider_than_the_screen(
     assert "grid-cols-1" in grid.split()
     items = re.findall(r'<li class="([^"]*)" data-parcel=', page)
     assert items and all("min-w-0" in c.split() for c in items)
+
+
+def test_parcel_card_badges_drop_below_the_text_on_phones(client, seeded):
+    # QA UX-01: the decision chip + validation badge squeezed the name and variety, at 390 px
+    # and in the two-column grid up to ~1280 px. They stack under the text (`flex-col`) and
+    # rejoin it on one row only from `xl:` up, where a half-width card has room.
+    page = client.get("/fields/").text
+
+    wrappers = re.findall(r'<span class="([^"]*)"[^>]*>\s*<span class="min-w-0 flex-1">', page)
+    assert wrappers, "no text + badges wrapper"
+    assert all(
+        {"flex", "min-w-0", "flex-1", "flex-col", "xl:flex-row"} <= set(c.split())
+        and "sm:flex-row" not in c.split()
+        for c in wrappers
+    )
+    badge_rows = re.findall(r'<span class="([^"]*)"[^>]*>\s*<span data-icon=', page)
+    assert badge_rows, "no badge row"
+    assert all({"flex", "flex-wrap", "items-center"} <= set(c.split()) for c in badge_rows)
 
 
 @pytest.mark.parametrize("advisor_on", [True, False])

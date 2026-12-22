@@ -51,25 +51,19 @@ def test_activation_only_changes_future_assessments_and_later_opinion_is_explici
 
     from sqlalchemy import select
 
+    from farmcore.apps.advisor.advice import Advice
     from farmcore.apps.advisor.job import evaluate
     from farmcore.core.manifest import JobContext
-    from farmcore.core.models.canonical import Advice, Observation, Parcel
+    from farmcore.core.models.canonical import Parcel
     from tests.apps.advisor.review_fixtures import complete_station
     from tests.apps.chat.test_handlers import seed_farm
+    from tests.apps.stations.synth import correct
 
     ids = seed_farm(session, settings)
     parcel = session.get(Parcel, ids["P1"])
     now = datetime(2024, 4, 10, 4, tzinfo=UTC)
     station = complete_station(session, parcel.farm_id, now)
-    rainy = session.scalar(
-        select(Observation).where(
-            Observation.asset_id == station.id,
-            Observation.variable == "rr1_mm",
-            Observation.ts == datetime(2024, 4, 9, 4, tzinfo=UTC),
-        )
-    )
-    rainy.value = 11.0
-    session.flush()
+    correct(session, station, datetime(2024, 4, 9, 4, tzinfo=UTC), "rr1_mm", 11.0)
     evaluate(JobContext(session, now, settings, (parcel.farm_id,)))
     previous = session.scalar(
         select(Advice).where(Advice.parcel_id == parcel.id).order_by(Advice.id.desc())
@@ -137,7 +131,7 @@ def test_activation_only_changes_future_assessments_and_later_opinion_is_explici
         assert view.status_code == 200
         assert "Assessment limited" in view.text
         assert "Nothing to spray today" not in view.text
-        assert "no infection risk right now" not in view.text
+        assert "no infection event detected" not in view.text
         assert "No spray needed" not in view.text
 
 
@@ -277,7 +271,8 @@ def test_active_parameters_are_explained_and_used_without_claiming_missing_agron
     plan = client.get("/forecast/plan", params=params)
     assert plan.status_code == 200
     assert "08:00–20:00" in plan.text
-    assert "no weather station attached" in plan.text
+    # No station, but the imported forecast is merged weather: the gap named is the observations.
+    assert "missing hourly observations" in plan.text
     assert "No treatment clearance" in plan.text
 
 

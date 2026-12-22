@@ -34,7 +34,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_
 
 from farmcore.core.access import ScopedRepository
-from farmcore.core.models.canonical import Event, LogSource, Parcel, Product, Quantity
+from farmcore.core.manifest import import_string
+from farmcore.core.models.canonical import Event, LogSource, Parcel
 
 SCOPE = "logs:read"
 PARCEL_SCOPE = "fields:read"
@@ -42,14 +43,13 @@ LIMIT = 5
 PAGE = 50  # rows per Activity page
 FETCH = 200  # events read to fill LIMIT rows after grouping (advice.evaluated is skipped in SQL)
 NAMED_PARCELS = 3  # more than this: "on 10 parcels"
-HIDDEN_KINDS = ("advice.evaluated",)
+HIDDEN_KINDS = ("advice.evaluated", "advice.review_requested", "advice.reviewed")
 SOURCES = {
     "voice": ("mic", "Voice note", "a voice note"),
     "isoxml": ("tractor", "Machine file", "the machine file"),
     "file": ("register", "File", "a file"),
     "seed": ("leaf", "Demo data", "demo data"),
 }
-DECISION_WORDS = {"spray": "Spray", "wait": "Wait", "protected": "Protected", "none": "No advice"}
 REGISTER = "/operations/register"
 DIARY = "/operations/"
 ACTIVITY = "/activity/"
@@ -125,29 +125,20 @@ def when(at: datetime, now: datetime, tz: str) -> str:
     return f"{local.strftime('%a %-d %b')} · {time}"
 
 
-def _dose(value: Any) -> str:
-    text = format(value, "f") if hasattr(value, "as_tuple") else str(value)
-    return text.rstrip("0").rstrip(".") if "." in text else text
+# Apps' products column (`Manifest.activity_products`): owner app -> `module:attr` provider
+# `(repo, log_ids) -> {log id: ["copper 2 kg/ha", ...]}`. Filled at discovery (`registry`);
+# core imports no app, and a switched-off app contributes nothing.
+PRODUCT_COLUMNS: dict[str, str] = {}
 
 
-def _products(repo: ScopedRepository, log_ids: list[int]) -> dict[int, list[str]]:
-    """log id -> `copper 2 kg/ha` per quantity that names a product (by its active substance)."""
+def _products(repo: ScopedRepository, log_ids: list[int], apps: set[str]) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
     if not log_ids:
         return out
-    quantities = repo.list(
-        Quantity, Quantity.log_id.in_(log_ids), scope=SCOPE, order_by=Quantity.id
-    )
-    ids = {q.product_id for q in quantities if q.product_id is not None}
-    names = {}
-    if ids:
-        for prod in repo.list(Product, Product.id.in_(ids), scope=SCOPE):
-            names[prod.id] = prod.active_substance or prod.name
-    for q in quantities:
-        name = names.get(q.product_id) if q.product_id is not None else q.label
-        if not name or q.measure != "rate":
-            continue
-        out.setdefault(q.log_id, []).append(f"{name} {_dose(q.value)} {q.unit}")
+    for owner, path in PRODUCT_COLUMNS.items():
+        if owner in apps:
+            for log_id, lines in import_string(path)(repo, log_ids).items():
+                out.setdefault(log_id, []).extend(lines)
     return out
 
 
@@ -371,7 +362,7 @@ def _grouped(
         for parcel in repo.list(Parcel, Parcel.id.in_(parcel_ids), scope=PARCEL_SCOPE):
             aliases[parcel.id] = parcel.alias
     log_ids = list({i for g in shown for i in g.log_ids})
-    products = _products(repo, log_ids)
+    products = _products(repo, log_ids, apps)
     devices = _devices(repo, log_ids) if with_raw else {}
     newest = {}
     if with_raw and log_ids:

@@ -47,14 +47,29 @@ from fastapi import (
 )
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from farmcore.apps.operations import bbch, checks, corrections, isoxml, register
+from farmcore.apps.operations import (
+    bbch,
+    checks,
+    corrections,
+    facts,
+    isoxml,
+    register,
+    spray_items,
+)
 from farmcore.core.access import Repo, require_farm_owner
 from farmcore.core.clock import get_clock
-from farmcore.core.models.canonical import Event, Farm, Log, LogParcel, LogSource, Parcel, Product
+from farmcore.core.farm_location import time_zone_of
+from farmcore.core.models.canonical import Event, Farm, Log, LogParcel, LogSource, Parcel
 from farmcore.core.navigation import return_destination
 from farmcore.web import context_url, render
 
 router = APIRouter()
+
+
+def _farm_tz(request: Request, repo: Repo) -> str:
+    """The selected farm's own time zone, else the installation `display_tz`."""
+    return time_zone_of(repo.session, repo.farm_id, request.app.state.settings)
+
 
 MAX_UPLOAD_BYTES = 20_000_000  # a TaskData zip with TLG logs; far above a demo file
 RECENT_LOGS = 20
@@ -69,6 +84,9 @@ BADGES: dict[str, tuple[str, str]] = {
     "advisor": ("🤖", "advisor"),
     "isoxml": ("🚜", "machine"),
     "file": ("📄", "file"),
+    "planning": ("🗓️", "planned work"),
+    "manual": ("✍️", "typed"),
+    "agent": ("🔌", "agent"),
 }
 KIND_LABELS: dict[str, str] = {
     "log.created": "Logged",
@@ -135,6 +153,7 @@ def _record_summaries(repo: Repo, events: list[Event]) -> dict[int, dict[str, An
         r.id: {
             "products": products_of[r.id],
             "parcels": [p.alias for p in sorted(parcels_of[r.id], key=register.parcel_key)],
+            "facts": facts.summary(r),
         }
         for r in records
     }
@@ -178,6 +197,8 @@ def _index_context(request: Request, repo: Repo) -> dict[str, Any]:
             ],
             "badges": _badges(sources_of[log.id]),
             "products": products_of[log.id],
+            "label": facts.label(log),
+            "facts": facts.summary(log),
         }
         for log in recent
     ]
@@ -217,7 +238,6 @@ def import_isoxml(
     """Import an uploaded TaskData file (`.xml` or `.zip`) at the clock's now. HTMX gets the
     result partial plus updated recent records out of band on success; a plain form post
     gets the full page; a bad file is a 400."""
-    settings = request.app.state.settings
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     error, view = None, None
     if len(data) > MAX_UPLOAD_BYTES:
@@ -229,7 +249,7 @@ def import_isoxml(
                 data,
                 now=_now(request, repo),
                 actor=repo.actor,
-                tz=settings.display_tz,
+                tz=_farm_tz(request, repo),
                 weather_reader=getattr(request.app.state, "spray_weather_reader", None),
             )
             view = _isoxml_view(result)
@@ -305,8 +325,7 @@ def _by_spray(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 def register_page(request: Request, repo: Repo) -> HTMLResponse:
     """The register CSV as a table: the cells are read back from `register.to_csv`, so the page
     and the download never disagree. Each spray card lists its saved weather."""
-    settings = request.app.state.settings
-    tz = settings.display_tz
+    tz = _farm_tz(request, repo)
     now = _now(request, repo)
     rows = register.register_rows(repo, now, tz=tz, checks=True, weather=True)
     header, *cells = list(csv.reader(io.StringIO(register.to_csv(rows, weather=True, tz=tz))))
@@ -317,6 +336,7 @@ def register_page(request: Request, repo: Repo) -> HTMLResponse:
         request,
         "operations/register.html",
         now=now,
+        farm_tz=tz,
         header=header,
         rows=table,
         sprays=sprays,
@@ -336,7 +356,7 @@ ParcelId = Annotated[int | None, Query(ge=1, le=register.PARCEL_ID_MAX)]
 def _export_filter(
     request: Request, repo: Repo, season: int | None, parcel: int | None
 ) -> tuple[register.Window, Parcel | None]:
-    tz = request.app.state.settings.display_tz
+    tz = _farm_tz(request, repo)
     try:
         return register.export_filter(
             repo, _now(request, repo), tz, season=season, parcel_id=parcel
@@ -350,7 +370,7 @@ def register_csv(
     request: Request, repo: Repo, season: Season = None, parcel: ParcelId = None
 ) -> Response:
     """The register; `season` / `parcel` narrow it to one season and parcel (D4)."""
-    tz = request.app.state.settings.display_tz
+    tz = _farm_tz(request, repo)
     (since, until, before), chosen = _export_filter(request, repo, season, parcel)
     rows = register.register_rows(
         repo,
@@ -374,12 +394,11 @@ def register_csv(
 def register_json(
     request: Request, repo: Repo, season: Season = None, parcel: ParcelId = None
 ) -> JSONResponse:
-    settings = request.app.state.settings
     (since, until, before), chosen = _export_filter(request, repo, season, parcel)
     rows: list[dict[str, Any]] = register.register_rows(
         repo,
         until,
-        tz=settings.display_tz,
+        tz=_farm_tz(request, repo),
         checks=True,
         weather=True,
         aliases=True,
@@ -486,7 +505,6 @@ def _correction_context(request, repo, log_id):
 
     from sqlalchemy import or_
 
-    from farmcore.apps.operations.catalogue import products_for_farm
     from farmcore.core.models.corrections import OperationCorrection
 
     corrections.target_id(log_id)
@@ -505,23 +523,26 @@ def _correction_context(request, repo, log_id):
     )
     if (log is None or log.type != "spray" or log.status != "done") and not history:
         raise HTTPException(404, "Confirmed spray not found.")
-    products = products_for_farm(repo, scope="logs:read")
+    products = spray_items.items_for_farm(repo, scope="logs:read")
     historical_ids = (
-        {q.product_id for q in log.quantities if q.product_id is not None} if log else set()
+        {q.item_id for q in spray_items.doses_of_log(log) if q.item_id is not None}
+        if log
+        else set()
     )
     historical_ids -= {p.id for p in products}
-    historical_products = {
-        p.id: p for p in repo.list(Product, Product.id.in_(historical_ids), scope="logs:read")
-    }
+    historical_products = spray_items.items_by_id(repo, historical_ids, scope="logs:read")
     return {
         "log_id": log_id,
-        "record": corrections.visible(corrections.snapshot(log)) if log is not None else None,
-        "local_start": log.ts_start.astimezone(ZoneInfo(request.app.state.settings.display_tz))
+        "record": corrections.visible(corrections.snapshot(log))
+        if log is not None and log.type == "spray"
+        else None,
+        "record_exists": log is not None,
+        "local_start": log.ts_start.astimezone(ZoneInfo(_farm_tz(request, repo)))
         .replace(tzinfo=None)
         .isoformat()
         if log
         else None,
-        "timezone": request.app.state.settings.display_tz,
+        "timezone": _farm_tz(request, repo),
         "history": [corrections.view(item) for item in history],
         "parcels": repo.list(Parcel, scope="fields:read", order_by=Parcel.id),
         "products": products,
@@ -546,13 +567,22 @@ def correction_receipt(correction_id: int, request: Request, repo: Repo):
     item = repo.get(OperationCorrection, correction_id, scope="corrections:read")
     if item is None or (item.status == "pending" and item.actor_key != _correction_actor(request)):
         raise HTTPException(404, "Correction not found.")
+    correction = corrections.view(item)
+    doses = [q for side in ("before", "after") for q in correction[side]["quantities"]]
+    # A version 1 snapshot (before core_0018) names legacy product ids: resolved, never guessed.
+    legacy = spray_items.legacy_item_ids(
+        repo.session, {q["product_id"] for q in doses if "product_id" in q}
+    )
+    for q in doses:
+        if "product_id" in q:
+            q["catalog_item_id"] = legacy.get(q["product_id"])
     return render(
         request,
         "operations/correction_receipt.html",
-        correction=corrections.view(item),
+        correction=correction,
         can_finalize=item.status == "pending" and item.actor_key == _correction_actor(request),
         parcel_names={p.id: f"{p.alias} {p.name}" for p in repo.list(Parcel, scope="fields:read")},
-        product_names={p.id: p.name for p in repo.list(Product, scope="logs:read")},
+        product_names={p.id: p.name for p in spray_items.all_items(repo, scope="logs:read")},
     )
 
 
@@ -563,7 +593,7 @@ def correction_form_preview(
     repo: Repo,
     request_key: Annotated[str, Form()] = "",
     reason: Annotated[str, Form()] = "",
-    product_id: Annotated[list[str] | None, Form()] = None,
+    catalog_item_id: Annotated[list[str] | None, Form()] = None,
     dose_value: Annotated[list[str] | None, Form()] = None,
     dose_unit: Annotated[list[str] | None, Form()] = None,
     parcel_ids: Annotated[list[str] | None, Form()] = None,
@@ -580,17 +610,18 @@ def correction_form_preview(
     corrections.target_id(log_id)
     try:
         doses = [
-            {"product_id": product, "value": value, "unit": unit}
+            {"catalog_item_id": product, "value": value, "unit": unit}
             for product, value, unit in zip(
-                product_id or [], dose_value or [], dose_unit or [], strict=True
+                catalog_item_id or [], dose_value or [], dose_unit or [], strict=True
             )
             if product
         ]
         entered = datetime.fromisoformat(ts_start.strip())
-        start = parse_local(entered.isoformat(), request.app.state.settings.display_tz)
+        tz = _farm_tz(request, repo)
+        start = parse_local(entered.isoformat(), tz)
         current = repo.get(Log, log_id, scope="logs:write")
         if current is not None and entered.tzinfo is None:
-            shown = current.ts_start.astimezone(ZoneInfo(request.app.state.settings.display_tz))
+            shown = current.ts_start.astimezone(ZoneInfo(tz))
             if entered == shown.replace(tzinfo=None):
                 start = current.ts_start  # unchanged local input retains the original DST fold
         changes = {
@@ -620,4 +651,45 @@ def correction_form_preview(
         return response
     return RedirectResponse(
         context_url(request, f"/operations/corrections/{item.id}"), status_code=303
+    )
+
+
+@router.get("/drafts/review", response_class=HTMLResponse)
+def draft_review(request: Request, repo: Repo, draft: Annotated[int, Query(ge=1, lt=2**63)]):
+    """The review fragment of a spray, irrigation or observation draft (`/drafts/<id>`)."""
+    from zoneinfo import ZoneInfo
+
+    from farmcore.apps.operations.drafts import MODELS, incomplete, input_v2
+    from farmcore.core import routes_drafts
+
+    require_farm_owner(request, repo)
+    item = routes_drafts.load(request, repo, draft)
+    if item.kind not in MODELS:
+        raise HTTPException(404, "Draft not found.")
+    # A draft closed before core_0018 still holds v1 doses (legacy product ids).
+    payload = input_v2(repo.session, item.payload) if item.kind == "spray" else item.payload
+    record = MODELS[item.kind].model_validate(payload)
+    parcels = {
+        p.id: p for p in repo.list(Parcel, Parcel.id.in_(record.parcel_ids), scope=PARCEL_SCOPE)
+    }
+    doses = getattr(record, "doses", [])
+    products = {
+        i: p.name
+        for i, p in spray_items.items_by_id(
+            repo, [d.catalog_item_id for d in doses], scope="logs:read"
+        ).items()
+    }
+    return render(
+        request,
+        "operations/_draft_review.html",
+        kind=item.kind,
+        record=record,
+        parcels=[parcels[i] for i in record.parcel_ids if i in parcels],
+        doses=[(products.get(d.catalog_item_id, "Product"), d) for d in doses],
+        fact=getattr(record, "fact", None),
+        # An incomplete chat or assistant draft names what it still misses, never a guess.
+        missing=incomplete(payload),
+        local_start=record.ts_start.astimezone(ZoneInfo(_farm_tz(request, repo)))
+        if record.ts_start is not None
+        else None,
     )

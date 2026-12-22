@@ -3,27 +3,33 @@
 The panel is a shell: Farm today (`GET /fields/panel`) or one parcel's facts
 (`GET /fields/panel/parcels/{id}`, 404 outside the selected farm), then one shared fragment slot
 (`core/_fragment.html`) per section URL a visible app declares (`farm_sections`,
-`parcel_sections`), in manifest load order. Fields never imports app code; each app's endpoint
-owns its facts and its own farm scope."""
+`parcel_sections`), in manifest load order. Fields never imports app code, except crop
+protection's latest advice to colour the parcel GeoJSON, and only while it is on; each app's
+endpoint owns its facts and its own farm scope."""
 
 from __future__ import annotations
 
 import re
 import secrets
+from datetime import date
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 from sqlalchemy import select
 
+from farmcore.apps.fields import demo_ign_history, demo_parcel, demo_soil, field_id, seasons
 from farmcore.apps.fields.service import (
     NOT_ADVISED_LABEL,
     parcels_feature_collection,
     styles_for,
 )
-from farmcore.core.access import Repo
+from farmcore.core.access import Repo, require_farm_owner
 from farmcore.core.clock import get_clock
+from farmcore.core.farm_location import time_zone_of
 from farmcore.core.manifest import collect_parcel_views
 from farmcore.core.models.canonical import Farm, Parcel
 from farmcore.core.navigation import (
@@ -94,10 +100,22 @@ def _map_context(request: Request, *, freeze_farm: bool = False) -> dict:
     }
 
 
+CROP_PROTECTION = "advisor"
+
+
 def _collection(request: Request, repo: Repo) -> dict:
     settings: Settings = request.app.state.settings
     now = get_clock(repo.session, settings).now()
-    return with_card_urls(request, parcels_feature_collection(repo, now, tz=settings.display_tz))
+    tz = time_zone_of(repo.session, repo.farm_id, settings)
+    assessments = None
+    # Colour by crop protection's decisions only while it is on (and in the bundle).
+    if any(m.name == CROP_PROTECTION for m in visible_manifests(request)):
+        from farmcore.apps.advisor.service import latest_advice
+
+        assessments = latest_advice(repo, now, tz=tz)
+    return with_card_urls(
+        request, parcels_feature_collection(repo, now, tz=tz, assessments=assessments)
+    )
 
 
 def with_card_urls(request: Request, collection: dict) -> dict:
@@ -153,6 +171,19 @@ def panel_sections(request: Request, kind: PanelKind, parcel_id: int | None = No
     return sections
 
 
+def _season_today(request: Request, repo: Repo, parcel: Parcel) -> dict:
+    """The season covering the clock's local today (None in a gap or with no seasons), and
+    whether the parcel has any season, so a gap never reads as an unknown crop history."""
+    settings: Settings = request.app.state.settings
+    tz = time_zone_of(repo.session, repo.farm_id, settings)
+    today = get_clock(repo.session, settings).now().astimezone(ZoneInfo(tz))
+    row = seasons.season_on(repo, parcel.id, today.date())
+    return {
+        "season": seasons.season_json(row) if row else None,
+        "has_seasons": bool(row) or bool(seasons.seasons(repo, parcel.id)),
+    }
+
+
 def _panel(request: Request, repo: Repo, parcel: Parcel | None, note: str | None = None) -> dict:
     if parcel is None:
         farm = repo.get(Farm, repo.farm_id, scope="fields:read")
@@ -163,6 +194,8 @@ def _panel(request: Request, repo: Repo, parcel: Parcel | None, note: str | None
             "sections": panel_sections(request, "farm"),
             "note": note,
         }
+    settings: Settings = request.app.state.settings
+    ign_key = demo_parcel.demo_ign_key(repo, parcel, settings)
     return {
         "kind": "parcel",
         "parcel": {
@@ -171,10 +204,16 @@ def _panel(request: Request, repo: Repo, parcel: Parcel | None, note: str | None
             "name": parcel.name,
             "area_ha": float(parcel.area_ha),
             "variety": (parcel.props or {}).get("variety"),
+            **_season_today(request, repo, parcel),
         },
         "sections": panel_sections(request, "parcel", parcel.id),
         "close_url": resolved_url(request, "/fields/"),
         "note": note,
+        "topsoil": demo_soil.topsoil_for(settings.data_dir, ign_key) if ign_key else None,
+        "soil_profile": demo_soil.soil_profile_for(settings.data_dir, ign_key) if ign_key else None,
+        "ign_history": demo_ign_history.history_for(settings.data_dir, ign_key)
+        if ign_key
+        else None,
     }
 
 
@@ -254,7 +293,7 @@ def provider_query(request: Request, keys: tuple[str, ...]) -> dict[str, str]:
 
 
 @router.get("/parcels/{parcel_id}", response_class=HTMLResponse)
-def workspace(request: Request, repo: Repo, parcel_id: int) -> HTMLResponse:
+def workspace(request: Request, repo: Repo, parcel_id: int, varda: field_id.Client) -> HTMLResponse:
     parcel = _scoped_parcel(repo, parcel_id)
     if parcel is None:
         raise HTTPException(status_code=404, detail="No such parcel on this farm.")
@@ -316,6 +355,9 @@ def workspace(request: Request, repo: Repo, parcel_id: int) -> HTMLResponse:
         notice=notice,
         section=section,
         sections=sections,
+        field_id=field_id.alias_of(repo, parcel),
+        field_id_url=field_id.RESOLVER,
+        field_id_lookup=field_id.can_call(request, repo, varda),
     )
 
 
@@ -387,3 +429,87 @@ def map_page(
         mode_notice="Unknown presentation. Showing Map." if view != "map" else None,
         **_map_context(request, freeze_farm=True),
     )
+
+
+EPPO_CODE = r"^[0-9A-Z]{5,6}$"
+
+
+class SeasonCreate(BaseModel):
+    """A new season. Omitted crop, end or BBCH stage stays unknown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    starts_on: date
+    ends_on: date | None = None
+    crop_eppo: StrictStr | None = Field(default=None, pattern=EPPO_CODE)
+    crop_name: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    bbch: StrictInt | None = Field(default=None, ge=0, le=99)
+
+
+class SeasonEdit(BaseModel):
+    """Changes to the current season; an explicit null makes a value unknown again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: StrictInt = Field(ge=1, le=2**31 - 1)
+    starts_on: date | None = None
+    ends_on: date | None = None
+    crop_eppo: StrictStr | None = Field(default=None, pattern=EPPO_CODE)
+    crop_name: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    bbch: StrictInt | None = Field(default=None, ge=0, le=99)
+
+    @field_validator("starts_on")
+    @classmethod
+    def start_is_known(cls, value: date | None) -> date:
+        if value is None:
+            raise ValueError("a season keeps its start date")
+        return value
+
+
+def _season_parcel(repo: Repo, parcel_id: int) -> Parcel:
+    parcel = _scoped_parcel(repo, parcel_id)
+    if parcel is None:
+        raise HTTPException(status_code=404, detail="No such parcel on this farm.")
+    return parcel
+
+
+def _season_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, seasons.SeasonNotFound):
+        return HTTPException(404, str(exc))
+    if isinstance(exc, seasons.SeasonConflict):
+        return HTTPException(409, str(exc))
+    return HTTPException(422, str(exc))
+
+
+@router.get("/parcels/{parcel_id}/seasons.json")
+def parcel_seasons(repo: Repo, parcel_id: int) -> dict:
+    return seasons.seasons_json(repo, _season_parcel(repo, parcel_id))
+
+
+@router.post(
+    "/parcels/{parcel_id}/seasons",
+    status_code=201,
+    dependencies=[Depends(require_farm_owner)],
+)
+def add_season(repo: Repo, parcel_id: int, body: SeasonCreate) -> dict:
+    parcel = _season_parcel(repo, parcel_id)
+    try:
+        row = seasons.create(repo, parcel, body.model_dump())
+    except (seasons.SeasonError, seasons.SeasonConflict) as exc:
+        raise _season_error(exc) from None
+    return seasons.season_json(row)
+
+
+@router.patch(
+    "/parcels/{parcel_id}/seasons/{season_id}",
+    dependencies=[Depends(require_farm_owner)],
+)
+def edit_season(repo: Repo, parcel_id: int, season_id: int, body: SeasonEdit) -> dict:
+    parcel = _season_parcel(repo, parcel_id)
+    changes = body.model_dump(exclude_unset=True)
+    expected = changes.pop("expected_revision")
+    try:
+        row = seasons.edit(repo, parcel, season_id, expected_revision=expected, changes=changes)
+    except (seasons.SeasonError, seasons.SeasonNotFound, seasons.SeasonConflict) as exc:
+        raise _season_error(exc) from None
+    return seasons.season_json(row)

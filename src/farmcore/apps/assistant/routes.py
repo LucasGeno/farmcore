@@ -1,10 +1,10 @@
 """`GET /assistant/ask`, `GET /assistant/voice`, `POST /assistant/transcribe`.
 
-Ask: the visible read-only tools; when Gemini is configured (`model_configured`: Vertex extractor
-with usable auth)
-and the viewer is the admin (never anonymous visitors, never tour mode), `llm.VertexToolChooser`
-picks the tool and its declared string arguments; on no credentials, a non-admin or tour viewer,
-a model error or timeout, no call, or a tool name that is not offered, the keyword router picks
+Ask: the visible read-only tools; when a model is configured (`model_configured`: Vertex with
+usable auth, or an OpenAI-compatible server) and the viewer is the admin (never anonymous
+visitors, never tour mode), `llm.VertexToolChooser` or `llm.OpenAICompatibleToolChooser` picks
+the tool and its declared string arguments; on no credentials, a non-admin or tour viewer, a model
+error or timeout, no call, or a tool name that is not offered, the keyword router picks
 instead (`via` says which). Either way the answer is the tool's own text, facts and links, read
 as actor `web:assistant`.
 
@@ -16,16 +16,14 @@ capped by Content-Length and while streaming, before any parsing; the clip by si
 An unreadable clip is a 422; no speech model on the host → 503 "Voice needs the speech service."
 """
 
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
 import tempfile
-import time
-from contextlib import suppress
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import av
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -37,6 +35,7 @@ from farmcore.apps.assistant import conversations, limits, llm
 from farmcore.apps.assistant.tools import PLAN
 from farmcore.apps.chat import conversation as clarification
 from farmcore.apps.chat import handlers as chat
+from farmcore.apps.chat import service as chat_service
 from farmcore.apps.chat.assistant import router as intent
 from farmcore.apps.chat.assistant.fallback import choose
 from farmcore.apps.chat.audit import DbAuditSink, audit_ref
@@ -45,13 +44,15 @@ from farmcore.apps.chat.dto import Callback, Incoming, Outgoing
 from farmcore.apps.chat.transcribe import WhisperTranscriber
 from farmcore.apps.fields.tools import mentioned_parcel, parcels
 from farmcore.apps.forecast import availability
-from farmcore.apps.operations.catalogue import products_for_farm
-from farmcore.core.access import Repo, ScopedRepository, require_farm_owner
+from farmcore.apps.operations import spray_items
+from farmcore.core.access import Repo, ScopedRepository, has_farm_membership, require_farm_owner
 from farmcore.core.clock import get_clock
+from farmcore.core.farm_location import farm_zone
 from farmcore.core.models.canonical import Farm
 from farmcore.core.registry import visible_manifests
 from farmcore.core.routes_clock import require_admin
-from farmcore.core.tools import ToolContext, ToolResult, call_tool, collect_tools
+from farmcore.core.tools import ToolContext, call_tool, collect_tools
+from farmcore.core.tour import is_tour
 from farmcore.core.urls import with_farm
 from farmcore.web import is_admin, templates
 
@@ -66,17 +67,25 @@ ALLOWED = {
     "operations_last_spray",
     "advisor_today",
     "advisor_parcel_status",
+    "review_assessment_status",
     "fields_list_parcels",
     "operations_recent_sprays",
 }
 # Anonymous visitors and tour visitors never write: a spray report gets this instead of a guess.
 LOG_ELSEWHERE = (
-    "Logging a spray is for the signed-in farmer, or send it to the farm's Telegram bot. "
-    "Here you can ask about your records."
+    "Logging a spray, an irrigation or an observation is for the signed-in farmer, "
+    "or send it to the farm's Telegram bot. Here you can ask about your records."
 )
 LOG_OTHER_FARM = "Spray logging here is set up for the main demo farm only."
 CANCEL_WORDS = {"/cancel", "cancel", "start over"}
-SPRAY_TURN = "spray_log"  # routing metadata only: a follow-up never re-runs a write
+# An irrigation amount without a verb ("P5 20 mm") is still a capture; a bare "P1" is not.
+IRRIGATION_NOTE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*"
+    r"(?:mm|millimetres?|millimeters?|m3|cubic\s+met(?:re|er)s?|met(?:re|er)s?\s+cubed?)\b",
+    re.I,
+)
+SPRAY_TURN = "spray_log"
+REVIEW_LABEL = "Review draft"  # routing metadata only: a follow-up never re-runs a write
 
 
 @router.get("/ask")
@@ -105,14 +114,32 @@ def ask(
         private_member=repo.private_member,
     )
     settings = request.app.state.settings
+    from farmcore.core.identity import principal_for
+
+    principal = principal_for(request)
+    member_role = (
+        principal.memberships.get(repo.farm_id) if principal and not is_tour(request) else None
+    )
     ctx = ToolContext(
-        scoped, get_clock(repo.session, settings).now(), ZoneInfo(settings.display_tz)
+        scoped,
+        get_clock(repo.session, settings).now(),
+        farm_zone(repo.session.get(Farm, repo.farm_id), settings),
+        member_role=member_role,
+        is_admin=is_admin(request),
     )
     generation = epoch(repo.session)
     key = _conversation_key(request, repo, token, conversation)
     history = conversations.load(request.app, key, generation)
-    tools = [t for t in collect_tools(manifests) if t.name in ALLOWED and t.scope.endswith(":read")]
-    if any(m.name == "forecast" for m in manifests):
+    review_reader = is_admin(request) or member_role in ("owner", "advisor")
+    tools = [
+        t
+        for t in collect_tools(manifests)
+        if t.name in ALLOWED
+        and t.scope.endswith(":read")
+        and (t.name != "review_assessment_status" or review_reader)
+    ]
+    # The plan grades days with crop protection's rules: offered only with both on.
+    if {"forecast", "advisor"} <= {m.name for m in manifests}:
         tools.append(PLAN)
     has_fields = any(m.name == "fields" for m in manifests)
     parcel = mentioned_parcel(scoped, q) if has_fields else None
@@ -173,7 +200,7 @@ def ask(
             model_args = {
                 k: v[:MAX_ARG_CHARS]
                 for k, v in choice.args.items()
-                if k in tool.params and isinstance(v, str)
+                if k in tool.param_names and isinstance(v, str)
             }
             named = model_args.get("parcel")
             if named and has_fields and not explicit_alias and (not followup or refers_to_parcel):
@@ -192,28 +219,19 @@ def ask(
     facts = {}
     if tool:
         args = {k: v for k, v in model_args.items() if k != "parcel"}
-        if "parcel" in tool.params:
+        if "parcel" in tool.param_names:
             args["parcel"] = explicit_alias or (parcel.alias if parcel else "")
         if tool.name == "assistant_plan":
             args["busy_days"] = tuple(
                 d.isoformat()
-                for d in availability.parse(
-                    request.cookies.get(availability.COOKIE.format(farm_id=repo.farm_id)),
+                for d in availability.busy_days(
+                    repo,
                     ctx.now.astimezone(ctx.tz).date(),
+                    member=has_farm_membership(request, repo),
                 )
             )
         with repo.session.begin_nested():
-            if tool.name.startswith("advisor_"):
-                from farmcore.apps.advisor.service import unavailable_reason
-
-                reason = unavailable_reason(scoped)
-            else:
-                reason = None
-            result = (
-                ToolResult({"unavailable": reason}, reason)
-                if reason
-                else call_tool(tool, ctx, args)
-            )
+            result = call_tool(tool, ctx, args)
         text, links, name, facts = result.text, result.links, tool.name, result.facts
     conversations.save(
         request.app,
@@ -241,9 +259,16 @@ def message(
     repo: Repo,
     q: str = Form(min_length=1, max_length=500),
     conversation: str | None = Form(default=None, min_length=1, max_length=64),
+    request_key: str = Form(min_length=1, max_length=128),
 ):
-    """The signed-in farmer's panel: a spray report (or the reply to its clarifying question)
-    takes the chat app's draft → ✅ path; anything else is answered exactly like `GET /ask`."""
+    """The signed-in farmer's panel: a spray/irrigation/observation report (or the reply to its
+    clarifying question) takes the chat app's draft → ✅ path; anything else is answered exactly
+    like `GET /ask`.
+
+    `request_key` is required: it is the client's idempotency key for one submission. It is
+    hashed into the draft's message id, and the chat key already carries the farm and member, so
+    a retried POST returns the same draft instead of writing a second one, and a different
+    message under the same key is refused."""
     names = {m.name for m in visible_manifests(request)}
     if "assistant" not in names:
         raise HTTPException(404)
@@ -253,7 +278,7 @@ def message(
     token, allowed = _take_quota(request)
     if not allowed:
         return response(request, token, {"text": "Too many messages. Try again in a minute."}, 429)
-    message_id = time.time_ns() // 1000  # unique per message: the draft's idempotency key
+    message_id = _submission_id(request_key)
     deps = bound_chat_deps(request, repo)
     _end_request_transaction(repo)
     out = chat.on_message(deps, Incoming(chat.WEB_CHAT_ID, text, None, message_id))
@@ -264,7 +289,17 @@ def message(
     conversations.save(
         request.app, key, generation, [*history, conversations.Turn(text, SPRAY_TURN, None)]
     )
-    return response(request, token, _web_reply(request, repo, out))
+    return response(request, token, _web_reply(request, repo, out), out.status)
+
+
+def _submission_id(request_key: str) -> int:
+    """The draft's idempotency id: the client key hashed to a positive bigint.
+
+    The chat's external key binds this id to the farm and member (`CaptureBinding.prefix`), so
+    the same key from another farm or member is another draft.
+    """
+    digest = hashlib.blake2b(request_key.encode(), digest_size=8).digest()
+    return max(1, int.from_bytes(digest, "big") >> 1)
 
 
 def _conversation_key(request: Request, repo: Repo, token: str, conversation: str | None):
@@ -298,56 +333,48 @@ def _end_request_transaction(repo: ScopedRepository) -> None:
 
 @router.post("/confirm", dependencies=[Depends(require_farm_owner)])
 def confirm(
-    request: Request, repo: Repo, action: str = Form(pattern=r"^(confirm|cancel):\d{1,12}$")
+    request: Request,
+    repo: Repo,
+    action: str = Form(pattern=r"^(confirm|cancel):\d{1,19}(:\d{1,9})?$"),
 ):
-    """✅ / ❌ on a web draft; the chat app's ownership, replay and merge checks apply."""
+    """✅ / ❌ on a web draft (`<draft id>:<revision>`, or a pre-draft `<log id>`): the chat
+    handler confirms through `core.drafts.confirm`, the service `/drafts/<id>` uses; its
+    ownership, replay and merge checks apply."""
     if "chat" not in {m.name for m in visible_manifests(request)}:
         raise HTTPException(404)
     deps = bound_chat_deps(request, repo)
     _end_request_transaction(repo)
     out = chat.on_callback(deps, Callback(chat.WEB_CHAT_ID, action))
     token = request.cookies.get(limits.COOKIE) or ""
-    return response(request, token, _web_reply(request, repo, out))
+    return response(request, token, _web_reply(request, repo, out), out.status)
 
 
 def _spray_turn(request: Request, repo: Repo, text: str) -> bool:
-    """A spray report, a cancel, or any non-question while a web clarification is open."""
+    """A capture turn: a spray/irrigation/observation report, a cancel, any non-question while a
+    web clarification is open, or a fresh irrigation amount naming one of the farm's parcels
+    ("P5 20 mm": the bot's own reading, without turning a bare "P1" into a draft)."""
     said = intent.intent(text)
     if said == intent.LOG or text.casefold() == "/confirm":
         return True
     if said == intent.QUESTION:
         return False
-    now = get_clock(repo.session, request.app.state.settings).now()
-    open_draft = clarification.load(
-        repo.session, repo.farm_id, _capture_binding(request, repo).state_key, now
-    )
-    return open_draft is not None or (
-        text.casefold() in CANCEL_WORDS and _has_pending(repo, request)
-    )
-
-
-def _has_pending(repo, request) -> bool:
-    from sqlalchemy import or_
-
-    from farmcore.core.models.canonical import Log, LogSource
-
-    session = repo.session
-    prefixes = _capture_binding(request, repo).prefixes
-    return (
-        session.query(LogSource.id)
-        .join(Log, Log.id == LogSource.log_id)
-        .filter(
-            Log.farm_id == repo.farm_id,
-            Log.status == "pending",
-            or_(*(LogSource.external_key.startswith(prefix) for prefix in prefixes)),
-        )
-        .first()
-        is not None
-    )
+    actor = _capture_binding(request, repo).actor_key
+    if clarification.load(repo.session, repo.farm_id, actor) is not None:
+        return True
+    if text.casefold() in CANCEL_WORDS and clarification.open_captures(
+        repo.session, repo.farm_id, actor
+    ):
+        return True
+    if said != intent.OTHER or not IRRIGATION_NOTE.search(text):
+        return False
+    settings = request.app.state.settings
+    now = get_clock(repo.session, settings).now()
+    return chat.names_a_parcel(text, chat_service.load_context(repo, now, settings.display_tz))
 
 
 def _web_reply(request: Request, repo: Repo, out: Outgoing) -> dict:
-    """The chat reply for the panel: confirm/cancel become actions, links stay on this site."""
+    """The chat reply for the panel: confirm/cancel become actions, links stay on this site; a
+    draft reply carries its `draft_id` and a link to its review page `/drafts/<id>`."""
     actions = [{"label": label, "action": data} for label, data in out.buttons]
     lines = [
         line
@@ -360,31 +387,32 @@ def _web_reply(request: Request, repo: Repo, out: Outgoing) -> dict:
         if logged
         else []
     )
-    if any(data.startswith(f"{chat.CONFIRM}:") for _, data in out.buttons):
+    draft_id = next(
+        (int(data.split(":")[1]) for _, data in out.buttons if data.startswith(f"{chat.CONFIRM}:")),
+        None,
+    )
+    if draft_id is not None:
         kind = "draft"
+        links = [(REVIEW_LABEL, with_farm(f"/drafts/{draft_id}", repo.farm_id))]
     elif logged or out.text.startswith("❌"):
         kind = "done"
     else:
-        now = get_clock(repo.session, request.app.state.settings).now()
         repo.session.expire_all()
         open_draft = clarification.load(
-            repo.session, repo.farm_id, _capture_binding(request, repo).state_key, now
+            repo.session, repo.farm_id, _capture_binding(request, repo).actor_key
         )
         kind = "clarify" if open_draft is not None else "reply"
-    return {"kind": kind, "text": "\n".join(lines), "actions": actions, "links": links}
+        draft_id = open_draft.id if open_draft is not None else None
+    body = {"kind": kind, "text": "\n".join(lines), "actions": actions, "links": links}
+    if draft_id is not None:
+        body["draft_id"] = draft_id
+    return body
 
 
 def _capture_binding(request, repo):
-    from farmcore.core.access import FarmNotSeeded, default_farm
     from farmcore.core.identity import principal_for
 
-    operator = is_admin(request)
-    legacy = False
-    if operator:
-        # Private-only installations have no shared demo draft namespace.
-        with suppress(FarmNotSeeded):
-            legacy = default_farm(repo.session, request.app.state.settings).id == repo.farm_id
-    return chat.CaptureBinding(repo.farm_id, principal_for(request), operator, legacy)
+    return chat.CaptureBinding(repo.farm_id, principal_for(request), is_admin(request))
 
 
 def bound_chat_deps(request, repo):
@@ -408,23 +436,37 @@ def chat_deps(app) -> chat.ChatDeps:
 
 
 def chooser_for(app) -> llm.ToolChooser | None:
-    """The configured tool chooser: a test's `app.state.assistant_chooser`, else a Vertex one
-    when the chat extractor is Vertex (built once per app), else None (keyword router)."""
+    """The configured tool chooser: a test's `app.state.assistant_chooser`, else the one for
+    `assistant_provider` (Vertex or OpenAI-compatible; built once per app), else None (keyword
+    router)."""
     chooser = getattr(app.state, "assistant_chooser", None)
     if chooser is not None:
         return chooser
     settings = app.state.settings
     if not model_configured(settings):
         return None
-    app.state.assistant_chooser = llm.VertexToolChooser(
-        settings, DbAuditSink(app.state.session_factory)
-    )
+    audit = DbAuditSink(app.state.session_factory)
+    if settings.assistant_provider == "openai-compatible":
+        app.state.assistant_chooser = llm.OpenAICompatibleToolChooser(
+            settings.openai_compatible_base_url,
+            settings.openai_compatible_api_key,
+            settings.openai_compatible_model,
+            audit,
+        )
+    else:
+        app.state.assistant_chooser = llm.VertexToolChooser(settings, audit)
     return app.state.assistant_chooser
 
 
 def model_configured(settings) -> bool:
-    """Vertex is the extractor and its auth has what it needs on this host: a token, an ADC key
-    file, or the gcloud CLI. Nothing is called; a rejected credential still falls back per ask."""
+    """A provider is chosen and has what it needs on this host. OpenAI-compatible: base URL and
+    model (validated at startup). Vertex: the extractor is Vertex and its auth has a token, an
+    ADC key file, or the gcloud CLI. Nothing is called; a rejected credential still falls back
+    per ask."""
+    if settings.assistant_provider == "none":
+        return False
+    if settings.assistant_provider == "openai-compatible":
+        return bool(settings.openai_compatible_base_url and settings.openai_compatible_model)
     if settings.extractor != "vertex" or not settings.vertex_project:
         return False
     if settings.vertex_auth == "token":
@@ -435,8 +477,8 @@ def model_configured(settings) -> bool:
 
 
 def model_ready(request: Request) -> bool:
-    """Whether this viewer's questions go to Gemini (the panel's AI-assisted hint): the same
-    rule as `ask`."""
+    """Whether this viewer's questions go to the configured model (the panel's AI-assisted
+    hint): the same rule as `ask`."""
     return is_admin(request) and chooser_for(request.app) is not None
 
 
@@ -536,7 +578,7 @@ def _hints(repo: ScopedRepository) -> list[str]:
         private_member=repo.private_member,
     )
     hints = [p.name for p in parcels(scoped)] + [
-        p.name for p in products_for_farm(scoped, scope="fields:read")
+        p.name for p in spray_items.items_for_farm(scoped, scope="fields:read")
     ]
     _end_request_transaction(repo)
     return hints

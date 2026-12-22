@@ -10,7 +10,7 @@ Conventions:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -19,10 +19,12 @@ from sqlalchemy import (
     ARRAY,
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     Double,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -31,19 +33,16 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from farmcore.core.models.base import Base
 
 ASSET_KINDS = ("station", "sprayer", "regional")
-PRODUCT_TYPES = ("contact", "penetrant")
-PRODUCT_TARGETS = ("downy", "powdery")
 LOG_TYPES = ("spray", "fertilise", "irrigate", "harvest", "observation")
 LOG_STATUSES = ("pending", "done")
-QUANTITY_MEASURES = ("rate", "volume", "area")
-LOG_SOURCE_TYPES = ("voice", "seed", "isoxml", "file")
-ADVICE_DECISIONS = ("spray", "wait", "protected", "none")
+# `manual`: typed by a farmer (Record sheet); `agent`: proposed by an external agent (core_0010).
+LOG_SOURCE_TYPES = ("voice", "seed", "isoxml", "file", "planning", "manual", "agent")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -83,6 +82,8 @@ class Parcel(Base):
     __tablename__ = "parcel"
     __table_args__ = (
         UniqueConstraint("farm_id", "alias"),
+        # Target of farm-scoped composite foreign keys (planning_0001).
+        UniqueConstraint("id", "farm_id"),
         Index("ix_parcel_geom", "geom", postgresql_using="gist"),
     )
 
@@ -97,6 +98,47 @@ class Parcel(Base):
         Geometry("MULTIPOLYGON", srid=4326, spatial_index=False), nullable=False
     )
     props: Mapped[dict[str, Any]] = _props()
+
+
+class CropSeason(Base):
+    """A dated crop context on a stable parcel (migration core_0005). Null crop, end or BBCH
+    stage means unknown, never a default. Seasons of one parcel never overlap: the inclusive
+    date ranges are excluded atomically (SQLSTATE 23P01, needs btree_gist). `revision` guards
+    edits from a stale device. External parcel references stay on `ext_id` / `iacs_id`."""
+
+    __tablename__ = "crop_season"
+    __table_args__ = (
+        ForeignKeyConstraint(("parcel_id", "farm_id"), ("parcel.id", "parcel.farm_id")),
+        CheckConstraint("ends_on IS NULL OR ends_on >= starts_on", name="dates"),
+        CheckConstraint("crop_eppo IS NULL OR crop_eppo ~ '^[0-9A-Z]{5,6}$'", name="crop_eppo"),
+        CheckConstraint(
+            "crop_name IS NULL OR length(btrim(crop_name)) BETWEEN 1 AND 200", name="crop_name"
+        ),
+        CheckConstraint("bbch IS NULL OR bbch BETWEEN 0 AND 99", name="bbch"),
+        CheckConstraint("revision >= 1", name="revision"),
+        ExcludeConstraint(
+            ("parcel_id", "="),
+            (text("daterange(starts_on, ends_on, '[]')"), "&&"),
+            name="ex_crop_season_parcel_dates",
+            using="gist",
+        ),
+        Index("ix_crop_season_parcel_id_starts_on", "parcel_id", "starts_on"),
+    )
+
+    id: Mapped[int] = _pk()
+    farm_id: Mapped[int] = mapped_column(BigInteger)
+    parcel_id: Mapped[int] = mapped_column(BigInteger)
+    starts_on: Mapped[date] = mapped_column(Date)
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    crop_eppo: Mapped[str | None] = mapped_column(Text)
+    crop_name: Mapped[str | None] = mapped_column(Text)
+    bbch: Mapped[int | None] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    created_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Asset(Base):
@@ -116,27 +158,6 @@ class Asset(Base):
     props: Mapped[dict[str, Any]] = _props()
 
 
-class Product(Base):
-    __tablename__ = "product"
-    __table_args__ = (
-        CheckConstraint(_in("product_type", PRODUCT_TYPES), name="product_type"),
-        CheckConstraint(
-            "targets <@ ARRAY[" + ", ".join(repr(t) for t in PRODUCT_TARGETS) + "]::text[]",
-            name="targets",
-        ),
-    )
-
-    id: Mapped[int] = _pk()
-    name: Mapped[str] = mapped_column(Text)
-    authorisation_no: Mapped[str] = mapped_column(Text)
-    active_substance: Mapped[str] = mapped_column(Text)
-    product_type: Mapped[str] = mapped_column(Text)
-    targets: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), server_default=text("'{}'::text[]"), default=list
-    )
-    props: Mapped[dict[str, Any]] = _props()
-
-
 class LogParcel(Base):
     __tablename__ = "log_parcel"
 
@@ -151,7 +172,10 @@ class Log(Base):
     __table_args__ = (
         CheckConstraint(_in("type", LOG_TYPES), name="type"),
         CheckConstraint(_in("status", LOG_STATUSES), name="status"),
+        # Farm-scoped target for composite references (planning_job.operation_log_id).
+        UniqueConstraint("id", "farm_id"),
         Index("ix_log_farm_id_type_ts_start", "farm_id", "type", "ts_start"),
+        CheckConstraint("crop_eppo IS NULL OR crop_eppo ~ '^[0-9A-Z]{5,6}$'", name="crop_eppo"),
     )
 
     id: Mapped[int] = _pk()
@@ -162,6 +186,8 @@ class Log(Base):
     ts_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ts_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     bbch: Mapped[int | None] = mapped_column(Integer)
+    # Reg. (EU) 2023/564 record content: the treated crop's EPPO code; None for legacy rows.
+    crop_eppo: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str] = mapped_column(Text, server_default="", default="")
     props: Mapped[dict[str, Any]] = _props()
     created_at: Mapped[datetime] = _now()
@@ -170,28 +196,17 @@ class Log(Base):
     )
 
     parcels: Mapped[list[Parcel]] = relationship(secondary="log_parcel", passive_deletes=True)
-    quantities: Mapped[list[Quantity]] = relationship(
-        back_populates="log", cascade="all, delete-orphan", passive_deletes=True
+    # Its entered amounts (`core.models.catalog.TypedQuantity`), in entry order.
+    typed_quantities: Mapped[list[Any]] = relationship(
+        "TypedQuantity",
+        back_populates="log",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TypedQuantity.id",
     )
     sources: Mapped[list[LogSource]] = relationship(
         back_populates="log", cascade="all, delete-orphan", passive_deletes=True
     )
-
-
-class Quantity(Base):
-    __tablename__ = "quantity"
-    __table_args__ = (CheckConstraint(_in("measure", QUANTITY_MEASURES), name="measure"),)
-
-    id: Mapped[int] = _pk()
-    log_id: Mapped[int] = _fk("log.id", ondelete="CASCADE")
-    product_id: Mapped[int | None] = _fk("product.id", nullable=True)
-    measure: Mapped[str] = mapped_column(Text)
-    value: Mapped[Decimal] = mapped_column(Numeric)
-    unit: Mapped[str] = mapped_column(Text)
-    label: Mapped[str | None] = mapped_column(Text)
-
-    log: Mapped[Log] = relationship(back_populates="quantities")
-    product: Mapped[Product | None] = relationship()
 
 
 class Observation(Base):
@@ -278,27 +293,6 @@ class AccessLog(Base):
     resource: Mapped[str] = mapped_column(Text)
     scope: Mapped[str] = mapped_column(Text)
     purpose: Mapped[str] = mapped_column(Text)
-
-
-class Advice(Base):
-    __tablename__ = "advice"
-    __table_args__ = (CheckConstraint(_in("decision", ADVICE_DECISIONS), name="decision"),)
-
-    id: Mapped[int] = _pk()
-    farm_id: Mapped[int] = _fk("farm.id")
-    parcel_id: Mapped[int] = _fk("parcel.id")
-    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    decision: Mapped[str] = mapped_column(Text)
-    reasons: Mapped[list[Any]] = _jsonb_list()
-    next_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    next_window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    protected_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    products: Mapped[list[Any]] = _jsonb_list()
-    props: Mapped[dict[str, Any]] = _props()
-    created_at: Mapped[datetime] = _now()
-
-
-Index("ix_advice_parcel_id_evaluated_at", Advice.parcel_id, Advice.evaluated_at.desc())
 
 
 class Event(Base):

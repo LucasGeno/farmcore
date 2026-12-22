@@ -54,7 +54,7 @@ def test_home_weather_never_borrows_another_farms_run_and_disappears_when_off(
     )
     session.get(AppModule, "forecast").state = "uninstalled"
     session.commit()
-    assert client.get("/forecast/home-weather").text == ""
+    assert client.get("/forecast/home-weather").status_code == 404
 
 
 def test_home_weather_retains_partial_days_missing_gusts_and_local_rain_buckets(
@@ -102,6 +102,10 @@ def test_home_weather_is_one_compact_strip_linking_to_plan(client, session, sett
     assert "overflow-x-auto" in html
     assert html.count('href="/forecast/plan?') == 5
     assert "<h3" not in html and "Gust max" not in html
+    # The strip sits inside the forecast card: its days are not boxes inside that box.
+    day_links = re.findall(r'data-weather-day="[^"]+"[^>]*>\s*<a [^>]*class="([^"]*)"', html)
+    assert len(day_links) == 5
+    assert not any("border" in cls.split() for cls in day_links)
 
 
 def test_each_home_weather_link_opens_its_matching_plan_day(client, session, settings, farm):

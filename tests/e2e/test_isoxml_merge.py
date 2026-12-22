@@ -34,6 +34,7 @@ from farmcore.apps.chat.transcribe import FakeTranscriber, Transcript
 from farmcore.apps.operations import isoxml_demo
 from farmcore.core import jobs
 from farmcore.core.models.canonical import Log, Parcel
+from farmcore.core.models.drafts import Draft
 from tests.apps.advisor import scenes
 from tests.apps.advisor.scenes import local
 
@@ -125,7 +126,13 @@ def phone(session_factory, manifests, settings):
         assert all(r.ok for r in runs), runs
 
     push.set_sender(FakeTelegramSender())
-    yield SimpleNamespace(runtime=runtime, replies=replies, context=context, step=step)
+    yield SimpleNamespace(
+        runtime=runtime,
+        replies=replies,
+        context=context,
+        step=step,
+        session_factory=session_factory,
+    )
     push.set_sender(None)
 
 
@@ -137,7 +144,8 @@ def confirmed_voice_log(phone) -> int:
     assert label == "✅ Confirm"
     asyncio.run(phone.runtime.on_callback(callback_update(confirm), phone.context))
     assert phone.replies.sent[-1].text.startswith("✅ Logged:"), phone.replies.sent[-1].text
-    return int(confirm.removeprefix("confirm:"))
+    with phone.session_factory() as session:  # the button names the draft and its revision
+        return session.get(Draft, int(confirm.split(":")[1])).result_id
 
 
 def decisions(client) -> dict[str, str]:
@@ -172,7 +180,10 @@ def test_voice_log_then_taskdata_upload_is_one_record_with_two_sources(
     assert {p.alias for p in log.parcels} == set(SPRAYED)
     assert sorted(s.source_type for s in log.sources) == ["isoxml", "isoxml", "voice"]
     assert log.ts_start == local("2024-04-10 07:12:05")
-    assert sorted(q.value for q in log.quantities) == [Decimal("1.94"), Decimal("2.06")]
+    assert sorted(q.entered_value for q in log.typed_quantities) == [
+        Decimal("1.94"),
+        Decimal("2.06"),
+    ]
 
     index = client.get("/operations/").text
     [record] = re.findall(rf'<li[^>]*data-record="{log.id}"[^>]*>.*?</li>', index, re.S)

@@ -1,7 +1,6 @@
 """ISO 11783-10 TaskData (ISOXML) reader and import into operation logs.
 
-Parsed with stdlib `xml.etree.ElementTree` (isoxml-py would pull numpy, shapely and xsdata for
-the ~80 lines we need). Read: completed tasks `TSK` (`G="4"`), their partfield `PFD` designator,
+Parsed with `defusedxml`. Read: completed tasks `TSK` (`G="4"`), their partfield `PFD` designator,
 `TIM` start/stop and `PDV` setpoints in the treatment zones. Doses: DDI `0006` mass per area
 (mg/m² ÷ 100 = kg/ha), DDI `0001` volume per area (mm³/m² ÷ 100 = l/ha). Other DDIs and binary
 `TLG` logs are ignored and listed in the task's `notes`.
@@ -21,11 +20,14 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from farmcore.apps.operations import spray_weather
-from farmcore.apps.operations.catalogue import products_for_farm
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import fromstring
+
+from farmcore.apps.operations import spray_items, spray_weather
+from farmcore.apps.operations.spray_items import SprayItem
 from farmcore.core import logs
 from farmcore.core.access import ScopedRepository
-from farmcore.core.models.canonical import Log, LogSource, Parcel, Product
+from farmcore.core.models.canonical import Log, LogSource, Parcel
 
 SCOPE = "logs:write"
 PARCEL_SCOPE = "fields:read"  # parcel names and aliases belong to the fields app
@@ -191,7 +193,9 @@ def parse(data: bytes, *, tz: str = "Europe/Paris") -> list[TaskRecord]:
     """The completed tasks of a TaskData file (bare XML or zip), in file order. Times without an
     offset are local to `tz`. Raises `IsoxmlError` with a plain message."""
     try:
-        root = ET.fromstring(_xml_bytes(data))
+        root = fromstring(_xml_bytes(data), forbid_dtd=True)
+    except DefusedXmlException:
+        raise IsoxmlError("the XML file must not contain document type declarations") from None
     except ET.ParseError as exc:
         raise IsoxmlError(f"the file is not valid XML ({exc})") from None
     if root.tag != ROOT_TAG:
@@ -296,7 +300,7 @@ def _parcel_map(repo: ScopedRepository, tasks: list[TaskRecord]) -> dict[str, Pa
     return out
 
 
-def _product(products: list[Product], name: str | None) -> Product | None:
+def _product(products: list[SprayItem], name: str | None) -> SprayItem | None:
     """The shortlist product for a TaskData product name: exact name, then active substance."""
     if not name:
         return None
@@ -309,7 +313,7 @@ def _product(products: list[Product], name: str | None) -> Product | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def _quantities(products: list[Product], task: TaskRecord) -> list[logs.QuantityInput]:
+def _quantities(products: list[SprayItem], task: TaskRecord) -> list[logs.QuantityInput]:
     out = []
     for dose in task.products:
         product = _product(products, dose.name)
@@ -319,7 +323,7 @@ def _quantities(products: list[Product], task: TaskRecord) -> list[logs.Quantity
                 measure="rate",
                 value=dose.value,
                 unit=dose.unit,
-                product_id=product.id if product else None,
+                catalog_item_id=product.id if product else None,
                 label=label,
             )
         )
@@ -362,7 +366,7 @@ def import_taskdata(
     logs.lock_farm(repo.session, repo.farm_id)
     parcels = _parcel_map(repo, tasks)
     _check_clock(tasks, now, tz)
-    products = products_for_farm(repo, scope=SCOPE, order_by=Product.id)
+    products = spray_items.items_for_farm(repo, scope=SCOPE, by_id=True)
     digest = hashlib.sha256(data).hexdigest()[:12]
     out = []
     for task in tasks:

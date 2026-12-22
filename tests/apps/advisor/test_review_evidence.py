@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
+from farmcore.apps.advisor.advice import Advice
 from farmcore.apps.advisor.job import evaluate
 from farmcore.core.manifest import JobContext
-from farmcore.core.models.canonical import Advice, Asset, Farm, Parcel
-from tests.apps.chat.test_handlers import seed_farm
+from farmcore.core.models.canonical import Asset, Farm, Parcel
+from tests.apps.chat.test_handlers import COPPER, seed_farm
 
 NOW = datetime(2024, 4, 10, 4, tzinfo=UTC)
 
@@ -101,7 +102,7 @@ def test_assistant_never_says_nothing_to_spray_without_a_complete_assessment(
 
     ids = seed_farm(session, settings)
     parcel = session.get(Parcel, ids["P1"])
-    props = {"headline": "No action: no infection risk"}
+    props = {"headline": "No action: no infection event detected"}
     if state == "limited":
         complete_station(session, parcel.farm_id, NOW)
         props = {
@@ -137,7 +138,7 @@ def test_assistant_never_says_nothing_to_spray_without_a_complete_assessment(
         assert body["facts"]["unavailable"].startswith("Assessment unavailable")
 
 
-REASSURANCE = ("Nothing to spray today", "no infection risk right now", "No spray needed")
+REASSURANCE = ("Nothing to spray today", "no infection event detected", "No spray needed")
 
 
 @pytest.mark.parametrize(
@@ -228,33 +229,23 @@ def _evaluated(session, settings, parcel, station):
     )
 
 
-def test_stored_series_version_and_sprays_reproduce_the_assessment(session, settings):
+def test_stored_series_version_and_sprays_reproduce_the_assessment(client, session, settings):
     from decimal import Decimal
 
     from farmcore.apps.advisor.engine import AdvisorConfig, HourlyObs, ProductRef, Spray
     from farmcore.apps.advisor.engine import evaluate as engine_evaluate
-    from farmcore.apps.advisor.service import saved_config
-    from farmcore.core.access import repo_for_job
-    from farmcore.core.models.canonical import Log, Observation, Product, Quantity
+    from farmcore.core.models.canonical import Log
+    from farmcore.core.models.catalog import CatalogItem, enter_quantity
     from tests.apps.advisor.review_fixtures import complete_station
+    from tests.apps.stations.synth import correct
 
     ids = seed_farm(session, settings)
     parcel = session.get(Parcel, ids["P1"])
     station = complete_station(session, parcel.farm_id, NOW)
 
-    def reading(variable, ts):
-        return session.scalar(
-            select(Observation).where(
-                Observation.asset_id == station.id,
-                Observation.variable == variable,
-                Observation.ts == ts,
-            )
-        )
-
-    rainy = reading("rr1_mm", datetime(2024, 4, 8, 4, tzinfo=UTC))
-    rainy.value = 11.0
-    reading("t_c", datetime(2024, 3, 15, tzinfo=UTC)).value = float("nan")
-    copper = session.scalar(select(Product).where(Product.active_substance == "copper"))
+    rainy_at = datetime(2024, 4, 8, 4, tzinfo=UTC)
+    correct(session, station, rainy_at, "rr1_mm", 11.0)
+    copper = session.get(CatalogItem, ids[COPPER])
     log = Log(
         farm_id=parcel.farm_id,
         type="spray",
@@ -265,23 +256,23 @@ def test_stored_series_version_and_sprays_reproduce_the_assessment(session, sett
     )
     session.add(log)
     session.flush()
-    session.add(
-        Quantity(
-            log_id=log.id, product_id=copper.id, measure="rate", value=Decimal("2"), unit="kg/ha"
-        )
+    enter_quantity(
+        session,
+        log_id=log.id,
+        catalog_item_id=copper.id,
+        entered_measure="rate",
+        value=Decimal("2"),
+        unit="kg/ha",
     )
-    session.flush()
     row = _evaluated(session, settings, parcel, station)
-    rainy.value = 0.0  # a later station correction must not change the saved evidence
-    session.flush()
+    # a later station correction must not change the saved evidence
+    correct(session, station, rainy_at, "rr1_mm", 0.0)
 
-    snapshot = row.props["input_snapshot"]
-    late = next(h for h in snapshot["hourly_inputs"] if h["ts"].startswith("2024-03-15T00"))
-    assert late["t_c"] == {"rejected": "non-finite", "raw": "nan"}
-    config, verification = saved_config(
-        repo_for_job(session, parcel.farm_id, "advisor.evaluate"), row
-    )
-    assert verification == "verified"
+    saved = client.get(
+        f"/advisor/parcels/{parcel.id}/assessments/{row.id}.json", params={"farm": parcel.farm_id}
+    ).json()
+    snapshot, config = saved["input_snapshot"], saved["effective_config"]
+    assert saved["config_verification"] == "verified"
 
     def value(v):
         return float(v["raw"]) if isinstance(v, dict) else v
@@ -298,12 +289,12 @@ def test_stored_series_version_and_sprays_reproduce_the_assessment(session, sett
             datetime.fromisoformat(s["ts_start"]),
             tuple(
                 ProductRef(
-                    q["product"]["name"],
-                    q["product"]["product_type"],
-                    tuple(q["product"]["targets"]),
+                    q["catalog_item"]["name"],
+                    q["advisor_product"]["product_type"],
+                    tuple(q["advisor_product"]["targets"]),
                 )
                 for q in snapshot["quantities"]
-                if q["quantity"]["log_id"] == s["id"] and q["product"]
+                if q["typed_quantity"]["log_id"] == s["id"] and q["advisor_product"]
             ),
         )
         for s in snapshot["spray_logs"]

@@ -17,9 +17,9 @@ from farmcore.main import create_app
 from tests.apps.inventory.conftest import T_APR, at, spray, stock
 
 
-def _card(page: str, product_id: int) -> str:
+def _card(page: str, catalog_item_id: int) -> str:
     """The product's stock card as plain text (tags dropped, whitespace collapsed)."""
-    html = page.split(f'data-stock="{product_id}"', 1)[1].split("</article>", 1)[0]
+    html = page.split(f'data-stock="{catalog_item_id}"', 1)[1].split("</article>", 1)[0]
     return " ".join(re.sub(r"<[^>]+>", " ", html).split())
 
 
@@ -74,7 +74,7 @@ def test_low_stock_row_is_flagged(client, session, settings, inv):
 
 
 def test_farm_without_a_verified_catalogue_gets_an_honest_empty_state(client, session, inv):
-    es = Farm(name="Spanish demo", props={"country": "ES", "product_ids": []})
+    es = Farm(name="Spanish demo", props={"country": "ES", "catalog_item_ids": []})
     session.add(es)
     session.flush()
     ensure_owner_grant(session, es)
@@ -192,9 +192,45 @@ def test_low_stock_needs_the_admin_token_and_is_blocked_for_tour_visitors(
 
 def test_switching_the_app_off_removes_its_nav_entry(client, inv):
     assert 'href="/inventory/"' in client.get("/today/").text
+    # Fertilization depends on Inventory (its stock unit and season), so it goes first.
+    assert client.post("/apps/fertilization/uninstall").status_code == 200
     assert client.post("/apps/inventory/uninstall").status_code == 200
 
     page = client.get("/today/").text
 
     assert 'href="/inventory/"' not in page
     assert 'hx-get="/inventory/' not in page
+
+
+def test_a_member_asking_for_another_farms_stock_sees_none_of_it(
+    settings, committed_session_factory
+):
+    from farmcore.apps.operations.seed import ensure_products
+    from tests.core.test_member_sessions import _account, _login
+
+    _, own_farm = _account(committed_session_factory)
+    with committed_session_factory.begin() as session:
+        foreign = Farm(name="Neighbour farm")
+        session.add(foreign)
+        session.flush()
+        foreign_farm = foreign.id
+        product = next(iter(ensure_products(session).values()))
+        for farm_id, lot in ((own_farm, "LOT-OWN"), (foreign_farm, "LOT-FOREIGN")):
+            session.add(
+                InventoryStock(
+                    farm_id=farm_id, catalog_item_id=product.id, season=2024, unit="kg",
+                    purchased=Decimal("20"), lot=lot,
+                )
+            )  # fmt: skip
+    with TestClient(
+        create_app(settings, session_factory=committed_session_factory),
+        base_url="https://testserver",
+    ) as browser:
+        assert _login(browser).status_code == 303
+
+        own = browser.get("/inventory/", params={"farm": own_farm})
+        foreign = browser.get("/inventory/", params={"farm": foreign_farm})
+
+    assert "LOT-OWN" in own.text  # control: the member's own stock renders
+    assert foreign.status_code == 403
+    assert "LOT-FOREIGN" not in foreign.text

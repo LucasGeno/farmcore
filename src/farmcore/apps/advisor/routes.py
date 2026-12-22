@@ -28,10 +28,11 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from farmcore.apps.advisor import service
 from farmcore.apps.advisor.checklist import assumed_keys, checklist, day_text
+from farmcore.apps.advisor.engine.mildew.downy_rossi import SPEC as ROSSI_SPEC
 from farmcore.apps.advisor.engine.window import REPLAY_NOTE
 from farmcore.apps.advisor.navigation import parcel_link
 from farmcore.apps.fields.seed import alias_number
-from farmcore.core.access import Repo
+from farmcore.core.access import Repo, ScopeDenied
 from farmcore.core.clock import get_clock
 from farmcore.core.debug import debug_enabled
 from farmcore.core.models.canonical import Parcel
@@ -51,6 +52,7 @@ FLAG_LABELS = {
     REPLAY_FLAG: "Replay: observed weather used as forecast",
     "data_gap": "Data gap: missing station hours in the lookback",
     "spray_without_product": "Spray without a known product ignored: it gives no cover",
+    "weather_gap_filled": "Gap-filled weather: some hours came from another source",
 }
 RULE_LABELS = {
     "season_gate": "Season gate",
@@ -91,9 +93,9 @@ THRESHOLD_LABELS = {
     "gt_delta_fail_hot": "Index down on a non-risk day with a hot hour",
     "gt_index_min": "Index lowest",
     "gt_index_max": "Index highest",
-    "gt_low_max": "Low risk up to index",
+    "gt_low_max": "Gubler–Thomas low-risk band up to index",
     "gt_moderate_max": "Moderate risk up to index",
-    "gt_interval_low_days": "Sulphur interval at low risk",
+    "gt_interval_low_days": "Sulphur interval in the Gubler–Thomas low-risk band",
     "gt_interval_moderate_days": "Sulphur interval at moderate risk",
     "gt_interval_high_days": "Sulphur interval at high risk",
     "tankmix_cover_ending_days": "Tank-mix when powdery cover ends within",
@@ -653,6 +655,18 @@ def card(parcel_id: int, request: Request, repo: Repo, season: str | None = None
     )
 
 
+def _flag_label(flag: str, advice: dict[str, Any]) -> str:
+    """The flag in words; a gap-fill names each source and the variables it filled."""
+    text = FLAG_LABELS.get(flag, flag)
+    if flag != "weather_gap_filled" or not advice.get("weather_gap_filled"):
+        return text
+    filled: dict[str, list[str]] = {}
+    for fill in advice["weather_gap_filled"]:
+        source = f"{fill['source']} ({fill['tier'] or 'undeclared tier'})"
+        filled.setdefault(source, []).append(fill["variable"])
+    return f"{text}: " + "; ".join(f"{s}: {', '.join(v)}" for s, v in filled.items())
+
+
 def _current_context(request: Request, repo: Repo, parcel: Parcel) -> dict[str, Any]:
     """One detailed stored presentation for canonical advice and parcel Protection."""
     tz = request.app.state.settings.display_tz
@@ -667,7 +681,7 @@ def _current_context(request: Request, repo: Repo, parcel: Parcel) -> dict[str, 
             advice["id"] is not None, advice["decision"], advice.get("assessment_status")
         ),
         "reasons": [_reason_view(r, tz) for r in reasons],
-        "flags": [(f, FLAG_LABELS.get(f, f)) for f in flags],
+        "flags": [(f, _flag_label(f, advice)) for f in flags],
         # The flag code stays debug-only; farmers get the same fact in plain words.
         "replay": REPLAY_FLAG in advice["flags"],
         "tankmix": _tankmix_outcome(reasons),
@@ -682,7 +696,108 @@ def _current_context(request: Request, repo: Repo, parcel: Parcel) -> dict[str, 
         ),
         "evaluated_at": advice["evaluated_at"] and _fmt(advice["evaluated_at"], tz),
     }
-    return {"parcel": advice["parcel"], "advice": view, "now": now, "debug": debug}
+    rossi = _rossi_view(repo, parcel, now, tz) if advice["id"] is not None else None
+    return {"parcel": advice["parcel"], "advice": view, "rossi": rossi, "now": now, "debug": debug}
+
+
+ROSSI_STAGES = {
+    "start": "Wet event starts the cohort",
+    "germinated": "Oospores germinated",
+    "released": "Zoospores released",
+    "dispersed": "Zoospores dispersed by rain",
+    "zoospores_dead": "Zoospores died",
+    "sporangia_dead": "Sporangia died",
+    "infection": "Infection",
+    "symptoms_from": "Symptoms expected from",
+    "symptoms_to": "Symptoms expected by",
+}
+
+
+ROSSI_INPUTS = {"t_c": "temperature", "rh_pct": "humidity", "rr1_mm": "rain"}
+
+
+def _rossi_sources(sources: dict[str, str]) -> str:
+    """Which source supplied each input: "temperature, humidity: A (on-farm); rain: B (...)"."""
+    by_source: dict[str, list[str]] = {}
+    order = list(ROSSI_INPUTS)
+    for name in sorted(sources, key=lambda n: order.index(n) if n in order else len(order)):
+        by_source.setdefault(sources[name], []).append(ROSSI_INPUTS.get(name, name))
+    return "; ".join(f"{', '.join(inputs)}: {source}" for source, inputs in by_source.items())
+
+
+def _rossi_step(step, local) -> dict[str, Any]:
+    """One trace step for the card: when, the hour's inputs, each input's source and the
+    wetness."""
+    values = [
+        f"{step.t_c:.1f}{NBSP}°C" if step.t_c is not None else "T —",
+        f"RH {step.rh_pct:.0f}{NBSP}%" if step.rh_pct is not None else "RH —",
+        f"{step.rr1_mm:.1f}{NBSP}mm rain" if step.rr1_mm is not None else "rain —",
+        f"wetness {step.wetness}",
+    ]
+    return {
+        "label": ROSSI_STAGES.get(step.stage, step.stage),
+        "at": local(step.ts),
+        "values": " · ".join(values),
+        "sources": _rossi_sources(step.sources) or "source not recorded",
+        "missing_before": step.missing_before,
+    }
+
+
+ROSSI_SEASON = {
+    "not started": "Primary inoculum season not started yet",
+    "open": "Primary inoculum season open",
+    "ended": "Primary inoculum season over",
+}
+
+
+def _rossi_view(repo: Repo, parcel: Parcel, now: datetime, tz: str) -> dict[str, Any] | None:
+    """The Rossi 2008 model's primary infections, shown beside the 3-10 rule for comparison
+    (crop-models R4: the decision stays on the 3-10 rule until a season's comparison). None when
+    the grant cannot read the weather."""
+    try:
+        run = service.rossi_run(repo, parcel.id, now, tz)
+    except ScopeDenied:
+        return None
+    zone = ZoneInfo(tz)
+
+    def local(ts: datetime | None) -> str:
+        return ts.astimezone(zone).strftime(LOCAL_FORMAT) if ts else "—"
+
+    # Cohorts that infect in the same hour (their zoospores waited for the same rain) are one
+    # line; they share the symptoms window too (incubation depends only on the hours after it).
+    by_hour: dict[datetime, list] = {}
+    for c in run.infections:
+        by_hour.setdefault(c.infection, []).append(c)
+    infections = [
+        {
+            "at": local(hour),
+            "raw": hour.isoformat(),
+            "cohorts": len(cs),
+            "symptoms": f"{local(cs[0].symptoms_from)} to {local(cs[0].symptoms_to)}",
+            # Every cohort's own path and sources: they share the infection hour, not the
+            # hours (or sources) that led there.
+            "traces": [
+                {"start": local(c.start), "steps": [_rossi_step(s, local) for s in c.trace]}
+                for c in cs
+            ],
+        }
+        for hour, cs in sorted(by_hour.items(), reverse=True)
+    ]
+    limited = ""
+    if not run.complete:
+        limited = (
+            f"Limited: {run.missing_hours} of {run.hours} hours since 1 January lack temperature, "
+            "humidity or rain, so dates may be late or missing."
+        )
+    return {
+        "spec": ROSSI_SPEC,
+        "season": ROSSI_SEASON[run.season],
+        "ht": f"{run.ht:.2f}",
+        "infections": infections,
+        "cohorts": len(run.cohorts),
+        "limited": limited,
+        "wetness": run.wetness,
+    }
 
 
 @router.get("/parcels/{parcel_id}/workspace", response_class=HTMLResponse)
@@ -760,8 +875,8 @@ def _history_context(request: Request, repo: Repo, parcel: Parcel, season: str |
 @router.get("/parcels/{parcel_id}/assessments/{advice_id}.json")
 def saved_assessment(parcel_id: int, advice_id: int, request: Request, repo: Repo):
     """Exact saved assessment evidence for assigned members; never current-view projection."""
+    from farmcore.apps.advisor.advice import Advice
     from farmcore.apps.review.routes import authorized_review
-    from farmcore.core.models.canonical import Advice
 
     authorized_review(request, repo)
     parcel = _parcel(repo, parcel_id)
@@ -770,7 +885,11 @@ def saved_assessment(parcel_id: int, advice_id: int, request: Request, repo: Rep
     row = repo.get(Advice, advice_id, scope=service.SCOPE)
     if row is None or row.parcel_id != parcel.id or row.evaluated_at > _now(request, repo):
         raise HTTPException(404, "Assessment unavailable")
-    config, verification = service.saved_config(repo, row)
+    try:
+        evidence = service.saved_evidence(repo, row)
+    except service.EvidenceUnavailable:
+        raise HTTPException(404, "Assessment unavailable") from None
+    config, verification = service.saved_config(repo, row, evidence)
     body = service.advice_json(row)
     if verification == "unverifiable":
         # The named version does not match the digest saved with the advice: never present
@@ -781,5 +900,5 @@ def saved_assessment(parcel_id: int, advice_id: int, request: Request, repo: Rep
         **body,
         "config_verification": verification,
         "effective_config": config,
-        "input_snapshot": (row.props or {}).get("input_snapshot"),
+        "input_snapshot": evidence["input_snapshot"],
     }

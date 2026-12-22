@@ -23,7 +23,8 @@ its rows are loaded by a role that can do nothing else.
    as a temporary login role that may only insert into those tables and set those sequences:
    not a superuser, no membership, no CREATE or TEMP anywhere. Foreign keys are dropped for the
    load and added back as the owner, which checks every row.
-6. As the owner: empty the session tables again, pause effects again, drop the loader role,
+6. As the owner: empty the session tables again, pause effects again, mark the outbox intents
+   the source had not settled ambiguous (the source may still send them), drop the loader role,
    check the target again, then swap the staging database in under the target's name and run
    the `migrate` steps (upgrade to this release's schema, a new installation id, the copy's
    own runtime role). Those migrations run as the superuser over restored rows, which are as
@@ -66,7 +67,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError
 
-from farmcore.core import registry
+from farmcore.core import outbox, registry
 from farmcore.core.commands.backup import (
     APP_PACKAGES,
     DUMP_NAME,
@@ -81,6 +82,7 @@ from farmcore.core.commands.backup import (
 from farmcore.core.commands.effects import set_external_effects
 from farmcore.core.commands.migrate import (
     LOCK_TIMEOUT,
+    MIGRATION_OWNED_TABLES,
     MigrateError,
     ServerBusy,
     alembic_config,
@@ -121,13 +123,52 @@ _FOREIGN_KEYS = text(
     "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint "
     "WHERE contype = 'f' AND connamespace = 'public'::regnamespace ORDER BY 1, 2"
 )
-# Never loaded: the copy starts with no member session and fresh sign-in throttling, and its
-# schema revision is the one restore created.
-NOT_LOADED = frozenset({"local_session", "login_bucket", "alembic_version"})
+# Never loaded: the copy starts with no member session, no access token, OAuth code or OAuth
+# token (a token revoked after the backup must not work again), no OAuth client that registered
+# itself or was fetched (a cache, and a bundle row could pin a forged one; their connections
+# are revoked anyway, so those agents register again) and fresh sign-in throttling,
+# and its schema revision and migration-seeded reference data are the ones restore's migration
+# created (so a bundle can never supply its own unit factors). Nor the task queue: the copy
+# never runs the original's queued or running tasks; its workers plan due work again.
+QUEUE_TABLES = (
+    "procrastinate_jobs",
+    "procrastinate_events",
+    "procrastinate_periodic_defers",
+    "procrastinate_workers",
+)
+NOT_LOADED = frozenset(
+    {
+        "local_session",
+        "login_bucket",
+        "access_token",
+        "oauth_code",
+        "oauth_token",
+        "oauth_client",
+        *QUEUE_TABLES,
+        *MIGRATION_OWNED_TABLES,
+    }
+)
+# A new clock generation: no task attempt begun before the backup can publish in the copy.
+_NEW_CLOCK_GENERATION = "UPDATE clock_state SET generation = generation + 1"
 PLAIN_FILES = (tarfile.REGTYPE, tarfile.AREGTYPE)
 LOADER_PREFIX = "farmcore_restore_"
 # Emptied again after the load (an older revision may not have them yet).
-SESSION_TABLES = ("local_session", "login_bucket")
+SESSION_TABLES = (
+    "local_session",
+    "login_bucket",
+    "access_token",
+    "oauth_code",
+    "oauth_token",
+    "oauth_client",
+)
+# Grants that an access token held (the `share.granted` event marks them): their tokens are not
+# loaded, so revoke them rather than show the farmer an active grant nothing can use. A forged
+# bundle can only add revocations this way.
+_REVOKE_TOKEN_GRANTS = (
+    "UPDATE data_grant SET revoked_at = now() WHERE revoked_at IS NULL AND id IN ("
+    "SELECT res_id FROM event WHERE kind = 'share.granted' AND res_model = 'data_grant' "
+    "AND payload->>'token' IS NOT NULL)"
+)
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)  # as `migrate`: Ctrl-C too
 # What `farmcore backup` writes (`datetime.isoformat()` in UTC): nothing else is printed.
 _CREATED_AT = re.compile(
@@ -720,9 +761,15 @@ class Copy:
                             f"the bundle's rows break FarmCore's constraint {name}"
                         ) from None
                 with conn.begin():
+                    if {"data_grant", "event"} <= self.present:
+                        conn.exec_driver_sql(_REVOKE_TOKEN_GRANTS)
                     sessions = [t for t in SESSION_TABLES if t in self.present]
                     if sessions:
                         conn.exec_driver_sql(f"TRUNCATE {', '.join(sessions)}")
+                    if "task_attempt" in self.present:
+                        conn.exec_driver_sql(_NEW_CLOCK_GENERATION)
+                    if "outbox" in self.present:
+                        conn.exec_driver_sql(outbox.HOLD_INHERITED)
                     set_external_effects(conn, EFFECTS_PAUSED)
         finally:
             engine.dispose()

@@ -28,6 +28,7 @@ from sqlalchemy.exc import DBAPIError
 
 from farmcore import __version__
 from farmcore.core import startup
+from farmcore.core.migration_refusal import MigrationRefused
 from farmcore.core.startup import (
     INSTALLATION_SETTING,
     MIGRATION_LOCK,
@@ -65,6 +66,15 @@ def ensure_installation_id(conn: Connection) -> str:
     conn.exec_driver_sql(f"ALTER DATABASE {database} SET {INSTALLATION_SETTING} = '{new}'")
     return new
 
+
+# Written only by migrations: the schema revision and seeded reference data (core_0006's frozen
+# unit table, core_0008's weather variables). The runtime role only reads them, restore never
+# loads them from a bundle (the copy's own migration wrote them), and test fixtures that empty
+# the database keep them.
+MIGRATION_OWNED_TABLES = ("alembic_version", "unit_definition", "weather_variable")
+# Instance data the runtime role only reads: the maps core_0018 wrote (legacy ids still resolve
+# through them). Unlike the tables above they are backed up and restored.
+FROZEN_TABLES = ("legacy_product_map", "legacy_quantity_map")
 
 RUNTIME_ATTRIBUTES = (
     "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS "
@@ -361,7 +371,11 @@ def ensure_runtime_role(conn: Connection, role: str, password: str) -> None:
         "GRANT USAGE, SELECT ON SEQUENCES TO {r}",
     ):
         statements.append(sql.SQL(statement).format(db=database, r=r, owner=owner))
-    for (table,) in [("alembic_version",), *_rows(conn, role, _EXTENSION_RELATIONS)]:
+    for table in [
+        *MIGRATION_OWNED_TABLES,
+        *FROZEN_TABLES,
+        *(t for (t,) in _rows(conn, role, _EXTENSION_RELATIONS)),
+    ]:
         statements.append(
             sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON {} FROM {}, PUBLIC").format(
                 sql.Identifier(table), r
@@ -528,7 +542,10 @@ def _mark(conn: Connection, value: str | None) -> None:
 
 
 def _failure(exc: Exception) -> str:
-    """The server's message for a failed migration, never its SQL or parameters."""
+    """The server's message for a failed migration, never its SQL or parameters; a migration's
+    own refusal (ids and counts, no row values) as it is."""
+    if isinstance(exc, MigrationRefused):
+        return str(exc)
     orig = getattr(exc, "orig", None)
     detail = getattr(getattr(orig, "diag", None), "message_primary", None)
     return detail or type(orig or exc).__name__

@@ -40,9 +40,11 @@ from farmcore.apps.chat.handlers import ChatDeps
 from farmcore.apps.chat.telegram import FakeTelegramSender
 from farmcore.apps.chat.transcribe import FakeTranscriber, Transcript
 from farmcore.apps.operations import seed as ops_seed
-from farmcore.core import ext_ids, jobs
+from farmcore.core import ext_ids, jobs, outbox
 from farmcore.core.access import default_farm
-from farmcore.core.models.canonical import Parcel, Product
+from farmcore.core.models.canonical import Parcel
+from farmcore.core.models.catalog import CatalogItem
+from farmcore.core.models.drafts import Draft
 from tests.apps.advisor import scenes
 from tests.apps.advisor.scenes import local
 
@@ -160,6 +162,7 @@ class Demo:
         """The navbar replay step (`farmcore replay --to <local>`): every due job succeeds."""
         runs = jobs.step_to(self.session_factory, self.manifests, local(to), self.settings)
         assert all(r.ok for r in runs), runs
+        outbox.dispatch(self.session_factory, self.settings, self.manifests)  # as the CLI does
 
     def start(self) -> None:
         asyncio.run(self.runtime.on_start(start_update(), self.context))
@@ -180,10 +183,10 @@ class Demo:
         asyncio.run(self.runtime.on_callback(callback_update(data), self.context))
         return self.replies.sent[-1].text
 
-    def copper(self) -> Product:
+    def copper(self) -> CatalogItem:
         """The seeded copper product, by its shortlist key (its name may change)."""
         product = ext_ids.lookup(self.session, ops_seed.PRODUCT_SOURCE, COPPER_KEY)
-        assert isinstance(product, Product), product
+        assert isinstance(product, CatalogItem), product
         return product
 
     def advice(self, alias: str) -> dict:
@@ -251,7 +254,8 @@ def run_to_confirmed_voice_log(d: Demo) -> int:
     # Test settings use a localhost base URL: the links ride in the text (no URL buttons).
     assert "Open map: http://localhost:8000/fields/" in reply
     assert "Open register: http://localhost:8000/operations/register" in reply
-    return int(confirm.removeprefix("confirm:"))
+    draft_id = int(confirm.split(":")[1])  # the button names the draft and its revision
+    return d.session.get(Draft, draft_id, populate_existing=True).result_id
 
 
 def test_hero_loop_scene_b_seed_10_april_voice_log_then_15_may_washed_off(demo) -> None:

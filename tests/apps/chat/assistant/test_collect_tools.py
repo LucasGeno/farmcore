@@ -8,11 +8,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from farmcore.core.tools import ToolResult, ToolSpec, call_tool, collect_tools
+from farmcore.core.tools import ToolResult, ToolSpec, call_tool, collect_tools, object_schema
 
 
 def spec(name: str, func: str = "tests.apps.chat.assistant.stub_tools:echo") -> ToolSpec:
-    return ToolSpec(name=name, description=name, params={}, func=func, scope="fields:read")
+    return ToolSpec(
+        name=name,
+        description=name,
+        params=object_schema(),
+        func=func,
+        scope="fields:read",
+        effect="read",
+    )
 
 
 def test_tools_come_in_manifest_order() -> None:
@@ -54,7 +61,7 @@ def test_call_tool_imports_func_and_passes_the_context_and_arguments() -> None:
     assert result == ToolResult(facts={"parcel": "P1"}, text="ctx P1")
 
 
-def test_the_real_apps_declare_six_tools_in_load_order() -> None:
+def test_the_real_apps_declare_tools_in_load_order() -> None:
     # Each app declares them in its manifest's `tools=`, read through the registry.
     from farmcore.core import registry
 
@@ -62,11 +69,18 @@ def test_the_real_apps_declare_six_tools_in_load_order() -> None:
 
     assert names == [
         "fields_list_parcels",
+        "propose_parcels",
+        "propose_crop_assignments",
+        "list_import_candidates",
         "operations_last_spray",
         "operations_recent_sprays",
+        "propose_record",
+        "get_draft",
+        "fertilization_season",
         "stations_weather",
         "advisor_today",
         "advisor_parcel_status",
+        "review_assessment_status",
     ]
 
 

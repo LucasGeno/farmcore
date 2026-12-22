@@ -1,0 +1,40 @@
+{#- Offline IGN RPG parcel history for a seeded demo parcel (`panel.ign_history`).
+    Rendered inside `fields/_panel.html` next to the soil context. -#}
+{% if panel.ign_history %}
+{%- set h = panel.ign_history %}
+{% from "core/_icons.html" import icon %}
+<details class="group rounded-xl border border-line bg-surface px-4 py-1" data-ign-history>
+  <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+    <span>Demo parcel history</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+  </summary>
+  <p class="mt-1 text-sm text-muted">
+    Historical IGN RPG outlines compared with the {{ h.reference_year }} demo outline. Candidate IDs refer to their listed year.
+  </p>
+  <ul class="flex flex-col gap-2">
+  {%- for y in h.years %}
+    <li class="text-sm">
+      <span class="font-semibold">{{ y.year }}</span>
+      {%- if y.kind == "unchanged" %}
+      <span> — 100% overlap at comparison precision.</span>
+      {%- elif y.kind == "changed" %}
+      <span> — Different outline.</span>
+      {%- elif y.kind == "multiple" %}
+      <span> — {{ y.candidates|length }} candidates overlap the {{ h.reference_year }} outline.</span>
+      {%- elif y.kind == "none" %}
+      <span class="text-muted"> — No candidate reached 1% overlap.</span>
+      {%- endif %}
+      {%- for c in y.candidates %}
+      <span class="block pl-4 text-muted">
+        Candidate {{ c.id }} · overlap {{ "%.1f"|format(c.iou * 100) }}% ·
+        covers {{ "%.1f"|format(c.current_coverage * 100) }}% of the {{ h.reference_year }} outline
+      </span>
+      {%- endfor %}
+    </li>
+  {%- endfor %}
+  </ul>
+  <p class="mt-2 mb-4 text-sm text-muted">Overlap is intersection divided by union. It describes geometry.
+    <a href="https://geoservices.ign.fr/rpg" class="font-semibold text-brand-700">IGN Registre Parcellaire Graphique</a>
+    · <a href="https://www.etalab.gouv.fr/licence-ouverte-open-licence/" class="font-semibold text-brand-700">Licence Ouverte 2.0</a> · © IGN
+  </p>
+</details>
+{% endif %}

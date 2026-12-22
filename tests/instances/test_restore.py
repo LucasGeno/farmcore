@@ -69,8 +69,50 @@ def bundles(shared_source, owner_key, tmp_path_factory) -> dict[str, Path]:
 
 # --- E: the copy, effects and identity ----------------------------------------------------------
 
-# Tables a restore changes on purpose: sessions are dropped; sign-in throttling starts afresh.
-RESET_TABLES = {"local_session", "login_bucket"}
+# Tables a restore changes on purpose: sessions, access tokens and self-registered or fetched
+# OAuth clients are dropped; sign-in throttling starts afresh.
+RESET_TABLES = {
+    "local_session",
+    "login_bucket",
+    "access_token",
+    "oauth_code",
+    "oauth_token",
+    "oauth_client",
+}
+
+
+def _agent_token(installation: dict[str, str], login: str) -> int:
+    """The grant of an access token issued on `installation` by its owner `login`."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from farmcore.apps.share import service
+    from farmcore.core.access import OWNER, ScopedRepository, ensure_owner_grant
+    from farmcore.core.models.canonical import Farm
+    from farmcore.core.models.identity import LocalIdentity
+
+    engine = create_engine(installation["DATABASE_URL"])
+    try:
+        with Session(engine) as session:
+            owner = session.scalar(select(LocalIdentity).where(LocalIdentity.login == login))
+            farm = session.get(Farm, 1)
+            repo = ScopedRepository(session, 1, ensure_owner_grant(session, farm), OWNER, "test")
+            grant, _raw = service.create_token(
+                repo,
+                creator_id=owner.id,
+                name="Synthetic agent",
+                scopes=["register:read"],
+                purpose="restore replay",
+                valid_to=datetime.now(UTC) + timedelta(days=30),
+                tz="Europe/Paris",
+            )
+            session.commit()
+            grant_id = grant.id
+    finally:
+        engine.dispose()
+    return grant_id
 
 
 def test_restore_makes_an_independent_copy_with_every_record_and_its_provenance(
@@ -79,6 +121,7 @@ def test_restore_makes_an_independent_copy_with_every_record_and_its_provenance(
     """A shares its module: the member and session this adds are in no other test's facts."""
     key, recipient = owner_key
     login, password, a_cookies = signed_in_member(shared_source)
+    token_grant = _agent_token(shared_source, login)
     bundle = backup(shared_source, recipient, tmp_path / "a.age")
     target = module_dbs.create()
     c_env = module_dbs.installation(target)
@@ -95,16 +138,32 @@ def test_restore_makes_an_independent_copy_with_every_record_and_its_provenance(
     # Every row of every FarmCore table is the same, except the reset tables.
     a_rows, c_rows = table_rows(module_dbs, shared_source["name"]), table_rows(module_dbs, target)
     assert set(a_rows) == set(c_rows)
-    for table in sorted(set(a_rows) - RESET_TABLES):
+    for table in sorted(set(a_rows) - RESET_TABLES - {"data_grant", "clock_state"}):
         assert c_rows[table] == a_rows[table], table
+    # The clock too, but for its generation (restore starts a new one).
+    (a_clock,), (c_clock,) = (map(json.loads, rows["clock_state"]) for rows in (a_rows, c_rows))
+    a_clock.pop("generation")
+    c_clock.pop("generation")
+    assert c_clock == a_clock
+    # Grants too, but the token's grant, which the copy revokes (its token is not loaded).
+    a_grants, c_grants = (
+        [r for r in rows["data_grant"] if json.loads(r)["id"] != token_grant]
+        for rows in (a_rows, c_rows)
+    )
+    assert c_grants == a_grants
+    assert module_dbs.query(
+        target, f"SELECT revoked_at IS NOT NULL FROM data_grant WHERE id = {token_grant}"
+    ) == [(True,)]
     # ...and by meaning: records, sources, provenance and module evidence.
     for label, sql in SEMANTIC.items():
         assert module_dbs.query(target, sql) == module_dbs.query(shared_source["name"], sql), label
     assert len(module_dbs.query(target, SEMANTIC["records"])) == 10
     assert len(module_dbs.query(target, SEMANTIC["sources"])) == 4
     assert len(module_dbs.query(target, SEMANTIC["evidence"])) == 10
-    # No session of A is valid on C; the member signs in again with the same password.
+    # No session or access token of A is valid on C; the member signs in again with the same
+    # password and issues new tokens.
     assert c_rows["local_session"] == []
+    assert a_rows["access_token"] and c_rows["access_token"] == []
     c_runtime = module_dbs.runtime_url(c_env)
     from farmcore.core.cookie_scope import cookie_prefix
 
@@ -115,6 +174,51 @@ def test_restore_makes_an_independent_copy_with_every_record_and_its_provenance(
     # A is untouched: its member is still signed in.
     assert member_status(shared_source["DATABASE_URL"], a_cookies) == 200
     assert bundle.exists()
+
+
+def test_a_restored_copy_never_runs_the_backups_queued_or_in_flight_fetches(
+    source, dbs, owner_key, tmp_path
+):
+    """A's worker keeps its attempt; C must neither run A's queued task nor accept A's attempt,
+    and it plans each due farm's fetch exactly once."""
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from farmcore.apps.forecast.manifest import MANIFEST
+    from farmcore.core import clock, tasks
+    from farmcore.settings import Settings
+
+    key, recipient = owner_key
+    job = "forecast.fetch_live"
+
+    def factory_for(url):
+        return sessionmaker(bind=create_engine(url), expire_on_commit=False)
+
+    a = factory_for(source["DATABASE_URL"])
+    farms = [farm for (farm,) in dbs.query(source["name"], "SELECT id FROM farm ORDER BY id")]
+    with a.begin() as session:
+        clock.set_live(session)
+        assert tasks.enqueue(session, job, farms[0])  # queued
+    in_flight = tasks.begin_attempt(a, job, farms[-1], timedelta(hours=1))
+    assert in_flight is not None
+    target = dbs.create()
+    c_env = dbs.installation(target)
+    restored = restore(backup(source, recipient, tmp_path / "a.age"), key, c_env)
+    assert restored.exit_code == 0, restored.output
+
+    # As the copy's runtime role, which the app and the worker use.
+    c_runtime = dbs.runtime_url(c_env)
+    c = factory_for(c_runtime)
+    assert dbs.query(target, "SELECT count(*) FROM procrastinate_jobs") == [(0,)]
+    with c() as session:
+        assert not tasks.publish_if_current(session, in_flight)
+    settings = Settings(_env_file=None, database_url=c_runtime)
+    tasks.plan(c, settings, [MANIFEST])
+    tasks.plan(c, settings, [MANIFEST])
+    queued = dbs.query(target, "SELECT (args->>'farm_id')::int FROM procrastinate_jobs ORDER BY 1")
+    assert [farm for (farm,) in queued] == farms
 
 
 CHAT = 4242
@@ -144,6 +248,20 @@ def test_a_restored_copy_pushes_no_advice_until_the_owner_enables_effects(
         "WHERE id = 1 RETURNING id",
         chat=CHAT,
     )
+    # Digests A recorded but had not sent when it was backed up: A sends the fresh one, C never
+    # does; the expired one is nobody's question.
+    for dedupe, text_, expiry in (("inherited", "from A", "1 day"), ("stale", "old", "-1 minute")):
+        dbs.query(
+            source["name"],
+            "INSERT INTO outbox (farm_id, source_app, kind, dedupe_key, payload, expires_at) "
+            "VALUES (1, 'chat', 'telegram.message', :k, jsonb_build_object('chat_id', :chat, "
+            "'text', CAST(:t AS text), 'url_buttons', jsonb_build_array()), "
+            "now() + CAST(:e AS interval)) RETURNING id",
+            k=dedupe,
+            chat=CHAT,
+            t=text_,
+            e=expiry,
+        )
     target = dbs.create()
     c = dbs.installation(target)
     assert restore(backup(source, recipient, tmp_path / "a.age"), key, c).exit_code == 0
@@ -158,7 +276,8 @@ def test_a_restored_copy_pushes_no_advice_until_the_owner_enables_effects(
     # A (effects enabled) pushes the same pending changes: the gate, not a lack of events.
     stepped = run_cli("replay", "--to", "2024-04-11 06:00", env={**a, "TELEGRAM_BOT_TOKEN": TOKEN})
     assert stepped.exit_code == 0, stepped.output
-    assert [s.chat_id for s in telegram.sent] == [CHAT]
+    assert [s.chat_id for s in telegram.sent] == [CHAT, CHAT]
+    assert telegram.sent[0].text == "from A"
     telegram.sent.clear()
 
     # The runtime role (what the app and bot use) cannot switch effects on, and is named.
@@ -167,12 +286,20 @@ def test_a_restored_copy_pushes_no_advice_until_the_owner_enables_effects(
     assert denied.exit_code == 1 and c["RUNTIME_DATABASE_ROLE"] in denied.output
     assert effects(c) == "external effects: paused"
 
-    # The owner enables them; the next push goes out. Pausing stops them again.
+    # The owner enables them; the digests held while paused go out, never A's inherited one,
+    # which is listed for the operator. Pausing stops them again.
     assert run_cli("effects", "enable", env=c).exit_code == 0
     assert effects(runtime) == "external effects: enabled"
     stepped = run_cli("replay", "--to", "2024-04-12 06:00", env={**c, "TELEGRAM_BOT_TOKEN": TOKEN})
     assert stepped.exit_code == 0, stepped.output
-    assert [s.chat_id for s in telegram.sent] == [CHAT]
+    rows = dbs.query(target, "SELECT id, dedupe_key, state FROM outbox ORDER BY id")
+    [(inherited, _, held), (stale, _, expired), *own] = rows
+    assert (held, expired) == ("ambiguous", "expired")
+    assert own and {state for _, _, state in own} == {"sent"}
+    assert [s.chat_id for s in telegram.sent] == [CHAT] * len(own)
+    assert not {"from A", "old"} & {s.text for s in telegram.sent}
+    listed = run_cli("outbox", env=runtime).output
+    assert f"{inherited}  farm 1" in listed and f"{stale}  farm 1" not in listed
     assert run_cli("effects", "pause", env=c).exit_code == 0
     telegram.sent.clear()
     run_cli("replay", "--to", "2024-04-13 06:00", env={**c, "TELEGRAM_BOT_TOKEN": TOKEN})
@@ -277,6 +404,56 @@ def test_a_bundle_from_an_older_schema_is_restored_and_upgraded_to_this_release(
     assert dbs.query(target, "SELECT version_num FROM alembic_version") == [(HEAD,)]
     joined = "SELECT f.name, l.name FROM log l JOIN farm f ON f.id = l.farm_id"
     assert dbs.query(target, joined) == [("Old farm", "Copper")]
+
+
+MOVED = (  # core_0018's result, by content (generated timestamps left out)
+    "SELECT id, name FROM catalog_item ORDER BY id",
+    "SELECT catalog_item_id, authorisation_no, active_substance, props::text "
+    "FROM crop_protection_item ORDER BY 1",
+    "SELECT * FROM advisor_product ORDER BY 1",
+    "SELECT * FROM legacy_product_map ORDER BY 1",
+    "SELECT * FROM legacy_quantity_map ORDER BY 1",
+    "SELECT id, log_id, catalog_item_id, measure, value::text, unit, entered_value::text, "
+    "entered_unit, label, entered_measure FROM typed_quantity ORDER BY id",
+    "SELECT id, catalog_item_id FROM inventory_stock ORDER BY id",
+    "SELECT id, catalog_item_id FROM planning_job ORDER BY id",
+    "SELECT id, props::text FROM farm ORDER BY id",
+    "SELECT id, payload::text FROM draft ORDER BY id",
+)
+
+
+def test_a_bundle_from_before_the_spray_move_restores_like_an_in_place_upgrade(
+    dbs, owner_key, tmp_path
+):
+    """A core_0017 bundle with spray products, doses and every id kept outside them, restored
+    by this release and moved by core_0018, equals the same database upgraded in place."""
+    from alembic import command
+    from sqlalchemy import create_engine
+
+    from farmcore.core.commands.migrate import alembic_config
+    from tests.core.crop_protection_legacy import legacy
+
+    key, recipient = owner_key
+    old = dbs.create()
+    env = dbs.installation(old)
+    command.upgrade(alembic_config(env["DATABASE_URL"]), "core_0017")
+    dbs.on_server(f"ALTER DATABASE \"{old}\" SET farmcore.installation_id = '{uuid.uuid4()}'")
+    engine = create_engine(env["DATABASE_URL"])
+    try:
+        with engine.begin() as db:
+            legacy(db)
+    finally:
+        engine.dispose()
+    bundle = backup(env, recipient, tmp_path / "before-move.age")
+    target = dbs.create()
+
+    result = restore(bundle, key, dbs.installation(target))
+    command.upgrade(alembic_config(env["DATABASE_URL"]), "head")
+
+    assert result.exit_code == 0, result.output
+    assert dbs.query(target, "SELECT version_num FROM alembic_version") == [(HEAD,)]
+    for sql in MOVED:
+        assert dbs.query(target, sql) == dbs.query(old, sql), sql
 
 
 # --- F6, F7: refused before anything is loaded --------------------------------------------------

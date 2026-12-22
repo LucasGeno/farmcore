@@ -317,6 +317,10 @@ ALTER ROLE {r} IN DATABASE {db} SET work_mem = '64MB';
 PROBES = {
     "UPDATE alembic_version": "has_table_privilege({r!r}, 'alembic_version', 'UPDATE')",
     "DELETE alembic_version": "has_table_privilege({r!r}, 'alembic_version', 'DELETE')",
+    "UPDATE unit_definition": "has_table_privilege({r!r}, 'unit_definition', 'UPDATE')",
+    # core_0018 wrote the maps (legacy ids resolve through them); only it may write them.
+    "INSERT legacy_product_map": "has_table_privilege({r!r}, 'legacy_product_map', 'INSERT')",
+    "DELETE legacy_quantity_map": "has_table_privilege({r!r}, 'legacy_quantity_map', 'DELETE')",
     "TRUNCATE farm": "has_table_privilege({r!r}, 'farm', 'TRUNCATE')",
     "TRIGGER farm": "has_table_privilege({r!r}, 'farm', 'TRIGGER')",
     "INSERT spatial_ref_sys": "has_table_privilege({r!r}, 'spatial_ref_sys', 'INSERT')",
@@ -489,7 +493,7 @@ def test_a_runtime_password_with_sql_and_format_characters_works_and_is_never_ec
 ) -> None:
     """The password must never reach the terminal or the server log, and must survive quoting,
     even when a role statement fails."""
-    inst = install(password=HOSTILE_PASSWORD, migrate=False)
+    inst = install(password=HOSTILE_PASSWORD, migrate=False)  # gauntlet:allow-secret
 
     result = run_cli("migrate", env=inst.env)
     failed = run_cli("migrate", env={**inst.env, "RUNTIME_DATABASE_ROLE": "pg_monitor"})
@@ -763,7 +767,7 @@ def test_app_and_bot_hold_only_runtime_credentials_and_never_migrate(two_install
     a, _ = two_installations
     config = json.loads(a.compose("--profile", "telegram", "config", "--format", "json").stdout)
     services = config["services"]
-    for name in ("app", "bot"):
+    for name in ("app", "worker", "bot"):
         service = services[name]
         env = service["environment"]
         assert env["DATABASE_URL"].startswith("postgresql+psycopg://farmcore_app:")

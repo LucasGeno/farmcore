@@ -5,9 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from farmcore.apps.advisor.advice import Advice
 from farmcore.apps.forecast import sources, store
 from farmcore.core import clock
-from farmcore.core.models.canonical import Advice
 from tests.apps.advisor.review_fixtures import complete_station
 from tests.apps.forecast.test_routes import parcel as parcel
 
@@ -49,13 +49,14 @@ def scheduled(session, settings, farm, parcel):
 
 
 def _mark(client, farm, day, busy="1"):
-    return client.get(
+    return client.post(
         "/forecast/busy",
-        params={
-            "farm": farm.id,
+        params={"farm": farm.id},
+        data={
             "day": f"2024-04-{day:02}",
             "busy": busy,
             "next": f"/forecast/plan?farm={farm.id}&day=2024-04-{day:02}",
+            "farm": str(farm.id),
         },
     ).text
 

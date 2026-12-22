@@ -50,9 +50,21 @@ def test_weather_only_consent_preserves_forecast_without_parameter_or_observatio
     repo = ScopedRepository(session, farm.id, grant, "recipient", "consent-bound weather")
     now = datetime(2024, 4, 9, 4, tzinfo=UTC)
     plan = plan_days(repo, now, settings.display_tz)
-    notifications = items(repo, now, settings.display_tz, ["forecast"])
+    notifications = items(repo, now, settings.display_tz, ["forecast", "advisor"])
     assert len(plan["days"]) == 14
     assert any(day["grade"] == "best" for day in plan["days"])
     assert "not authorized" in plan["unavailable"]
     assert all(not day["parcels"] for day in plan["days"])
-    assert notifications
+    assert any("#spray-window-" in n.href for n in notifications)
+
+
+def test_a_record_only_consent_cannot_read_recommendation_review_notes():
+    """Review notes are advice material, not generic timeline rows: logs:read must not see them."""
+    grant = DataGrant(id=1, farm_id=1, grantee="recipient", scopes=["logs:read", "fields:read"])
+    repo = ScopedRepository(None, 1, grant, "recipient", "consent-policy")
+    with pytest.raises(ScopeDenied):
+        repo.check("logs:read", "recommendation_review")
+    with pytest.raises(ScopeDenied):
+        repo.check("advice:read", "recommendation_review")
+    grant.scopes = ["advice:read"]
+    repo.check("advice:read", "recommendation_review")

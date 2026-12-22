@@ -9,9 +9,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from sqlalchemy import select
 
+from farmcore.apps.advisor.advice import Advice
 from farmcore.core.access import ensure_owner_grant
 from farmcore.core.clock import set_replay
-from farmcore.core.models.canonical import Advice, Farm, Log
+from farmcore.core.models.canonical import Farm, Log
 from farmcore.core.models.kernel import AppModule, ClockState
 from farmcore.core.seed import ensure_default_farm
 from tests.apps.advisor.review_fixtures import complete_station
@@ -480,6 +481,24 @@ def test_field_daily_brief_gives_one_scoped_review_action_and_advice_freshness(c
     assert "data-brief-parcels" in body
 
 
+def test_daily_brief_parcels_drop_badges_below_the_name_on_phones(client, stored):
+    # QA UX-01: the priority glyph + decision chip + validation badge squeezed the parcel name
+    # (mid-word breaks); they stack under the name on phones and rejoin it from `sm:` up.
+    farm = stored[0]
+    body = client.get("/advisor/today", params={"farm": farm.id, "view": "attention"}).text
+
+    wrappers = re.findall(
+        r'<span class="([^"]*)"[^>]*>\s*<span class="min-w-0 flex-1 break-words">', body
+    )
+    assert wrappers, "no text + badges wrapper"
+    assert all(
+        {"flex", "min-w-0", "flex-1", "flex-col", "gap-x-3", "gap-y-1", "sm:flex-row"}
+        <= set(c.split())
+        for c in wrappers
+    )
+    assert re.search(r'<span class="flex items-center gap-3">.*?data-priority=', body, re.S)
+
+
 def test_field_parcel_overview_puts_current_answer_before_secondary_metadata_and_aerial(
     client, stored
 ):
@@ -490,6 +509,10 @@ def test_field_parcel_overview_puts_current_answer_before_secondary_metadata_and
     assert secondary is not None
     assert "Crop details" in secondary.group(0) and "/aerial" in secondary.group(0)
     assert " open" not in secondary.group(0).split(">")[0]
+    opening = secondary.group(0).split(">")[0]
+    assert "group" in re.search(r'class="([^"]*)"', opening).group(1).split()
+    summary = re.search(r"<summary\b[^>]*>(.*?)</summary>", secondary.group(0), re.S).group(0)
+    assert "list-none" in summary and "group-open:rotate-180" in summary
 
 
 @pytest.mark.parametrize("expert", [False, True])
@@ -526,6 +549,9 @@ def test_field_checklist_is_secondary_but_missing_inputs_and_flags_stay_visible(
     details = re.search(r"<details\b[^>]*data-advice-checklist[^>]*>(.*?)</details>", body, re.S)
     assert details is not None and " open" not in details.group(0).split(">")[0]
     assert 'data-check="rain"' in details.group(0)
+    assert "group" in re.search(r'class="([^"]*)"', details.group(0).split(">")[0]).group(1).split()
+    summary = re.search(r"<summary\b[^>]*>(.*?)</summary>", details.group(0), re.S).group(0)
+    assert "list-none" in summary and "group-open:rotate-180" in summary
     outside = body.replace(details.group(0), "")
     assert "Some downy mildew checks have no data" in outside
     assert 'data-flag="data_gap"' in outside

@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 
 from farmcore.apps.fields.seed import alias_number
 from farmcore.core.access import ScopedRepository
+from farmcore.core.model_spec import validation_json
 from farmcore.core.models.canonical import Log, LogParcel, Parcel
 
 NO_ADVICE = "none"
@@ -61,6 +62,10 @@ def _last_sprays(repo: ScopedRepository, now: datetime) -> dict[int, datetime]:
     return {parcel_id: ts for parcel_id, ts in rows}
 
 
+# Crop protection's assessment kind: `assessments` are its advice rows (`core/model_spec.py`).
+ADVICE_KIND = "advisor.spray"
+
+
 def parcels_feature_collection(
     repo: ScopedRepository,
     now: datetime,
@@ -71,8 +76,9 @@ def parcels_feature_collection(
     """The farm's parcels as a GeoJSON FeatureCollection, ordered P1..P10.
 
     Properties: id, alias, name, area_ha, variety, decision (`none` without advice up to now),
-    advised (an advice row exists up to now), last_spray (local date `YYYY-MM-DD` in `tz`, or
-    None), card_url, label_point [lon, lat].
+    advised (an advice row exists up to now; `assessments` is crop protection's latest advice
+    per parcel, given by a caller that checked it is on: none given, no parcel is advised),
+    last_spray (local date `YYYY-MM-DD` in `tz`, or None), card_url, label_point [lon, lat].
     """
     point = func.ST_PointOnSurface(Parcel.geom)
     stmt = select(
@@ -82,10 +88,7 @@ def parcels_feature_collection(
         func.ST_Y(point).label("label_y"),
     ).where(Parcel.farm_id == repo.farm_id)
     rows = repo.execute(stmt, scope="fields:read", resource="parcel").all()
-    from farmcore.apps.advisor.service import latest_advice
-
-    if assessments is None:
-        assessments = latest_advice(repo, now, tz=tz)
+    assessments = assessments or {}
     decisions = {pid: row.decision for pid, row in assessments.items()}
     sprays = _last_sprays(repo, now)
     zone = ZoneInfo(tz)
@@ -113,6 +116,14 @@ def parcels_feature_collection(
                         )
                         if parcel.id in assessments
                         else "unavailable"
+                    ),
+                    "model_validation": (
+                        validation_json(
+                            ADVICE_KIND,
+                            (assessments[parcel.id].props or {}).get("model_validation"),
+                        )
+                        if parcel.id in assessments
+                        else None
                     ),
                     "last_spray": last.astimezone(zone).date().isoformat() if last else None,
                     "card_url": CARD_URL.format(id=parcel.id),

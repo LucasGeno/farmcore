@@ -10,8 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://farmcore.lucasreed.me"><b>Website</b></a> ·
+  <a href="https://farmcore.farm/"><b>Website</b></a> ·
   <a href="https://agri.lucasreed.me/">Live demo</a> ·
+  <a href="https://farmcore.farm/vineyard-treatment-records/">Vineyard treatment record guide</a> ·
   <a href="docs/self-hosting.md">Self-hosting</a> ·
   <a href="docs/architecture.md">Architecture</a>
 </p>
@@ -46,21 +47,42 @@ FarmCore began at the EU Agri-Hackathon 2026.
 - **Crop protection advisor.** Downy mildew (3-10 rule, Goidanich incubation), powdery mildew
   (Gubler–Thomas), protection length, rain wash-off and spray windows: spray / wait / protected
   per parcel, each with its rule, thresholds and published source. Assumed values are labelled.
+  The Rossi 2008 downy mildew primary infection model is shown beside the 3-10 rule; it does
+  not change the decision.
 - **Map and parcels.** Aerial map (IGN orthophotos or OpenStreetMap) with layers contributed by
-  apps; a parcel workspace with advice, season history and activity.
+  apps; a parcel workspace with advice, season history and activity. A parcel can keep its
+  Varda Global FieldID as an alias (optional credentials).
 - **Spray log by voice or text.** Telegram or the web assistant: "Sprayed P5 and P6 with copper,
   2 kg" becomes a draft entry the farmer confirms. Speech is transcribed on the server
   (faster-whisper); an optional Gemini extractor fills the draft, with a local parser as
   fallback.
 - **Records.** The Regulation (EU) 2023/564 plant-protection register with record checks
   (label limits, copper per season), CSV / JSON export and ISOXML TaskData import that merges
-  machine files with voice logs.
-- **Weather and forecast.** Météo-France station ingest, spray conditions per hour, a five-day
-  spray plan from archived forecast runs.
-- **Consent-based sharing.** Read-only, revocable grants by scope, an access log of every read,
-  and a FIWARE NGSI-LD export.
+  machine files with voice logs. Confirmed records are corrected through an audited revision
+  that keeps the original evidence.
+- **Field observations and irrigation.** Confirmed observations and irrigation facts keep the
+  entered amount, unit and gross/net basis when stated; they never consume spray stock.
+- **Weather and forecast.** Météo-France stations, ERA5 history, Open-Meteo forecasts and the
+  farm's own sensors merge into one hourly series per parcel, best source first, with each
+  value's source kept. Daily ET0 (Météo-France's official grid, else FAO-56). Spray conditions
+  per hour and a five-day spray plan from archived forecast runs.
+- **Private member accounts.** Local accounts with scrypt password hashes, opaque server-side
+  sessions, owner/advisor memberships, next-request revocation and CSRF protection; the
+  installation operator remains a separate break-glass identity.
+- **Authenticated sharing.** Owners create scoped, time-limited grants bound to an existing
+  recipient login; recipients read only their active grants and an access log records every
+  read. Numeric or legacy name-based grant URLs confer no authority. A FIWARE NGSI-LD export is
+  included.
+- **Reviewed advice.** A versioned, sourced parameter catalog with approval and scoped
+  activation history; owners request a recommendation review on a stored assessment and
+  assigned advisors answer with an opinion and note, kept separate from the model output.
+- **Persistent planned jobs.** Plan spray work from stored advice with revisions,
+  machine/operator availability and feasible alternatives. A completion preview compares actual
+  work with the plan and records one confirmed operation atomically.
 - **Season & impact.** Replays a season against a calendar spray programme and the Agreste
   regional reference: treatments, copper, diesel and CO₂ avoided, with every assumption shown.
+- **Your own agent.** MCP over stdio or HTTP with scoped, revocable tokens. With sign-in on,
+  Claude Code and Codex connect by OAuth after the owner approves them.
 - **Modular.** Apps declare routes, jobs, scopes, map layers and Today widgets in a manifest;
   optional ones switch on and off at `/apps`.
 
@@ -112,6 +134,7 @@ and anonymous farm access is closed. Public demo access requires explicit farm d
 - [Architecture](docs/architecture.md): core, apps, data model, AI boundary
 - [Self-hosting](docs/self-hosting.md): configuration, reverse proxy, Telegram, Vertex AI, backups
 - [Private pilot onboarding](docs/pilot-onboarding.md): operator provisioning, parcels and handoff
+- [API compatibility](docs/api-compatibility.md): versioned JSON shapes and deprecations
 - [Contributing](CONTRIBUTING.md): development setup, tests, writing an app
 - [Security](SECURITY.md): access model and reporting vulnerabilities
 - [Third-party licences and data sources](THIRD_PARTY_NOTICES.md)

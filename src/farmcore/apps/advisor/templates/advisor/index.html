@@ -2,8 +2,9 @@
 {% extends "core/base.html" %}
 {% from "core/_fragment.html" import fragment_slot %}
 {% from "core/_ui.html" import page_header, decision_chip, empty_state, priority_badge, priority_why %}
+{% from "core/_validation.html" import validation_badge with context %}
 {% from "core/_icons.html" import icon %}
-{% from "advisor/_summary.html" import farm_summary %}
+{% from "advisor/_summary.html" import farm_summary with context %}
 {% block title %}Crop protection · farmcore{% endblock %}
 {% block content %}
 <div class="mx-auto max-w-3xl">
@@ -25,11 +26,22 @@
 {# Every parcel once, by decision, most urgent first. #}
 <section id="by-decision" aria-label="Parcels by decision" class="mt-5 flex flex-col gap-4">
   {% for s in hero.sections %}
+  {# One product/window line per section, not per row: rows restate them only when they differ.
+     A section whose shared product or window the hero already states adds no header line. #}
+  {% set product_sets = s.rows|map(attribute="products")|map("join", " + ")|unique|list %}
+  {% set windows = s.rows|map(attribute="window_start")|unique|list %}
+  {% set shared_products = product_sets|first if product_sets|length == 1 else none %}
+  {% set shared_window = windows|first if windows|length == 1 and windows|first is not none else none %}
+  {# The hero names products only for a spray lead; a wait lead keeps its product line here. #}
+  {% set hero_covers = s.decision == hero.decision and hero.shown|length > 0 and (s.decision == "spray" or not shared_products) %}
   <div id="section-{{ s.decision }}" data-section="{{ s.decision }}" class="rounded-xl border border-line bg-surface">
-    <h2 class="flex items-baseline justify-between px-4 pt-3 text-[13px] font-semibold uppercase tracking-wider text-muted">
-      <span class="inline-flex items-center gap-1.5">{{ icon(s.decision, "h-4 w-4") }}{{ s.title }}</span>
+    <h2 class="flex items-center justify-between gap-2 px-4 pt-3 text-[13px] font-semibold text-muted">
+      <span class="inline-flex items-center gap-1.5">{{ icon(s.decision, "h-4 w-4") }}<span class="uppercase tracking-wider">{{ s.title }}</span>{% if s.rows|selectattr("has_advice")|list %}{{ validation_badge("advisor.spray") }}{% endif %}</span>
       <span class="tabular-nums">{{ s.rows|length }}</span>
     </h2>
+    {% if s.decision in ("spray", "wait") and not hero_covers and (shared_products or shared_window) %}
+    <p class="px-4 pb-2 text-[13px] text-muted">{{ shared_products }}{% if shared_products and shared_window %} · {% endif %}{% if shared_window %}Next window {{ shared_window|local }}{% endif %}</p>
+    {% endif %}
     <ul class="mt-1 divide-y divide-line">
       {% for r in (s.rows|sort(attribute="priority", reverse=True) if s.decision in ("spray", "wait") else s.rows) %}
       <li id="advisor-parcel-{{ r.id }}" tabindex="-1" data-home-parcel="{{ r.alias }}" class="scroll-mt-20 focus:outline focus:outline-2 focus:outline-brand-700">
@@ -39,15 +51,15 @@
             <span class="flex items-center gap-2"><span class="truncate font-semibold">{{ r.name }}</span>{{ priority_badge(r.priority_label, r.priority) }}</span>
             <span class="block text-[13px] leading-snug text-muted">
               {%- if r.decision == "protected" -%}until {{ r.protected_until_text }}{% if r.mm_since_spray is not none %} · {{ "%.1f"|format(r.mm_since_spray) }} mm rain since spray{% endif %}
-              {%- elif r.decision in ("spray", "wait") -%}{{ r.products|join(" + ") if r.products else r.reason }}
-              {%- elif r.has_advice -%}{{ r.reason or "No infection risk right now" }}
+              {%- elif r.decision in ("spray", "wait") -%}{% if product_sets|length > 1 or not r.products %}{{ r.products|join(" + ") if r.products else r.reason }}{% endif %}
+              {%- elif r.has_advice -%}{{ r.reason or "No infection event detected" }}
               {%- else -%}Comes with the next weather update{% endif -%}
             </span>
-            {% if r.decision in ("spray", "wait") and r.window_start %}<span data-next-window class="block text-[13px] font-semibold">Next window {{ r.window_start|local }}</span>{% endif %}
-            {{ priority_why(r.priority_why, false, "mt-0.5 block text-[12px] leading-snug text-muted") }}
+            {% if r.decision in ("spray", "wait") and r.window_start and windows|length > 1 %}<span data-next-window class="block text-[13px] font-semibold">Next window {{ r.window_start|local }}</span>{% endif %}
+            {% if expert %}{{ priority_why(r.priority_why, false, "mt-0.5 block text-[12px] leading-snug text-muted") }}{% endif %}
           </span>
           {% if r.washed_off %}<span data-washed-off class="shrink-0 rounded-full border border-spray px-2 py-0.5 text-[12px] font-semibold text-spray">Washed off</span>{% endif %}
-          {{ decision_chip(r.decision, r.chip_label, size="sm") }}
+          {# Rows restate the header only to qualify it ("Spray · assessment limited", "No action"). #}{% if r.chip_label %}{{ decision_chip(r.decision, r.chip_label, size="sm") }}{% endif %}
           {{ icon("chevron-right", "h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5") }}
         </a>
         {% if expert %}<details class="px-4 pb-3">
@@ -83,7 +95,7 @@
           {% if p.headline %}<span class="block text-[13px] leading-snug text-muted">{{ p.headline }}</span>{% endif %}
           {{ priority_badge(p.priority_label, p.priority) }}
         </span>
-        {{ decision_chip(p.decision, p.chip_label, size="sm") }}
+        {{ decision_chip(p.decision, p.chip_label, size="sm") }}{% if p.has_advice %}{{ validation_badge("advisor.spray", link=False) }}{% endif %}
         {{ icon("chevron-right", "h-4 w-4 shrink-0 text-muted transition-transform group-hover/row:translate-x-0.5") }}
       </a>
     </li>
@@ -91,14 +103,22 @@
   </ul>
 </details>{% endif %}
 {% else %}
-<section aria-label="Parcels by model" class="mt-5 grid gap-4">
-  {% for r in parcels %}
-  <div id="advisor-parcel-{{ r.id }}" tabindex="-1" data-home-parcel="{{ r.alias }}" class="scroll-mt-20 focus:outline focus:outline-2 focus:outline-brand-700 min-w-0 rounded-xl border border-line bg-surface p-4">
-    <h2 class="font-semibold">{{ r.alias }} · {{ r.name }}</h2>
-    {% for view in model_views[r.id] %}{% include "advisor/_model_view.html" %}{% endfor %}
-    <a href="{{ workspace_links[r.id] }}" class="mt-2 inline-flex min-h-[44px] items-center font-semibold text-brand-700 underline">Open combined protection</a>
-  </div>
-  {% endfor %}
+<section aria-label="Parcels by model" class="mt-5 rounded-xl border border-line bg-surface">
+  <ul class="divide-y divide-line">
+    {% for r in parcels %}
+    <li id="advisor-parcel-{{ r.id }}" tabindex="-1" data-home-parcel="{{ r.alias }}" class="scroll-mt-20 focus:outline focus:outline-2 focus:outline-brand-700">
+      <a href="{{ workspace_links[r.id] }}" class="group flex min-h-[60px] items-center gap-3 px-4 py-2.5 transition-colors hover:bg-ground/60" aria-label="Open parcel Protection for {{ r.alias }} {{ r.name }}">
+        <span class="w-8 shrink-0 text-[13px] font-semibold text-muted">{{ r.alias }}</span>
+        <div class="min-w-0 flex-1">
+          <span class="block truncate font-semibold">{{ r.name }}</span>
+          {% for view in model_views[r.id] %}{% set show_label = false %}{% set show_rules = false %}{% include "advisor/_model_view.html" %}{% endfor %}
+        </div>
+        {{ icon("chevron-right", "h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5") }}
+      </a>
+      {% if expert %}<div class="px-4 pb-3">{% for view in model_views[r.id] %}{% include "advisor/_model_rules.html" %}{% endfor %}</div>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
 </section>
 {% endif %}
 {% endif %}

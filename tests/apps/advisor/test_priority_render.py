@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
+from farmcore.apps.advisor.advice import Advice
 from farmcore.core import seed as core_seed
-from farmcore.core.models.canonical import Advice, Parcel
+from farmcore.core.models.canonical import Parcel
 from farmcore.web import templates
 from tests.apps.advisor import scenes
 from tests.apps.advisor.scenes import local
@@ -73,9 +74,10 @@ def test_crop_protection_rows_badge_only_parcels_that_need_a_pass(
     seeded("B")
     farm = _stage(session, settings, step)
     body = html.unescape(client.get("/advisor/", params={"farm": farm.id}).text)
-    assert body.count(BADGE) == 3 and "30 h" in body and ASSUME in body
+    assert body.count(BADGE) == 3 and "30 h" not in body and ASSUME in body
     client.cookies.set("expert", "1")
     expert = html.unescape(client.get("/advisor/", params={"farm": farm.id}).text)
+    assert "30 h" in expert
     expert_list = expert.split('id="all-advice"', 1)[1]
     assert expert_list.count(BADGE) == 3
 

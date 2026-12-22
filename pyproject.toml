@@ -19,11 +19,21 @@ dependencies = [
     "jinja2",
     "python-multipart",
     "httpx",
-    "apscheduler>=3,<4",
     "python-telegram-bot>=21,<23",
     "faster-whisper",
     "typer",
     "google-auth[requests]>=2.62.0",
+    "pint>=0.26.2",
+    "timezonefinder>=9.2.0",
+    "procrastinate==3.12.0",
+    "packaging>=24",
+    "mcp==2.3.0",
+    "jsonschema>=4.20",
+    "pyogrio==0.13.0",
+    "defusedxml==0.7.1",
+    "shapely==2.2.0",
+    "pyproj==3.8.0",
+    "pyet>=1.5,<2",
 ]
 
 [project.urls]
@@ -36,7 +46,10 @@ farmcore = "farmcore.cli:main"
 [dependency-groups]
 dev = [
     "hypothesis>=6.170.1",
+    "jsonschema>=4.26.0",
     "pytest",
+    "pytest-xdist>=3.8.0",
+    "refet>=0.5,<1",
     "ruff",
 ]
 

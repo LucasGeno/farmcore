@@ -4,10 +4,13 @@
   version, maturity and load order only in Expert view.
 - `GET /apps.json`: every app in load order (name, title, category, version, summary, depends,
   state, maturity, loaded, required, removable).
-- `POST /apps/{name}/uninstall|install` (admin): only change `app_module.state`. The UI follows
-  at once for apps loaded at start (`registry.visible_manifests`); routes load or unload at the
-  next start. Required apps (and core) cannot be switched off. Refusals (409) name apps by
-  their title: "Crop protection needs Weather. Switch off Crop protection first."
+- `POST /apps/{name}/uninstall|install` (admin): only change `app_module.state`
+  (`registry.switch`). Off takes effect at once everywhere: pages, writes and tools 404 or
+  disappear in every web process, and the worker neither plans, runs nor publishes the app's
+  work nor sends its outbox intents. On is immediate for an app loaded at start; an app off at
+  start mounts its routes at the next start. Required apps (and core) cannot be switched off;
+  an app with invalid settings cannot be switched on. Refusals (409) name apps by their title:
+  "Crop protection needs Weather. Switch off Crop protection first."
 
 JSON by default; a browser form post (`Accept: text/html`) gets a redirect back to `/apps`,
 or the page with the refusal and status 409.
@@ -22,18 +25,17 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from farmcore.core.manifest import Manifest
-from farmcore.core.models.kernel import AppModule
 from farmcore.core.registry import (
     CORE,
     INSTALLED,
     UNINSTALLED,
     join_names,
     read_states,
-    switch_refusal,
+    switch,
 )
 from farmcore.core.routes_clock import require_admin
 from farmcore.db import get_session
-from farmcore.web import context_url, render
+from farmcore.web import context_url, is_admin, nav_access_level, nav_link_openable, render
 
 router = APIRouter()
 
@@ -89,6 +91,8 @@ def _groups(request: Request, listing: list[dict[str, Any]]) -> list[dict[str, A
     Other; inside a group alphabetical by title. Core has no tile. A dependency is named only
     when the farm can switch it off (required apps are always on)."""
     by_name = {m.name: m for m in _ordered(request)}
+    admin = is_admin(request)
+    level = nav_access_level(request)
     groups: dict[str, list[dict[str, Any]]] = {}
     for app in listing:
         if app["name"] == CORE.name:
@@ -101,11 +105,24 @@ def _groups(request: Request, listing: list[dict[str, Any]]) -> list[dict[str, A
         groups.setdefault(m.category or OTHER, []).append(
             {
                 **app,
-                "icon": m.nav_icon,
+                "icon": m.icon,
                 "needs": join_names(needs) if needs else "",
                 "status": status,
-                "href": m.nav[1] if m.nav and status in ("on", "always") else None,
-                "links": [item for item in m.extra_nav if item.group != "admin"]
+                "href": (
+                    m.nav[1]
+                    if m.nav
+                    and status in ("on", "always")
+                    and nav_link_openable(m.nav[1], m.nav_access, level, admin=admin)
+                    else "/"
+                    if m.name == "today" and status in ("on", "always")
+                    else None
+                ),
+                "links": [
+                    item
+                    for item in m.extra_nav
+                    if item.group != "admin"
+                    and nav_link_openable(item.path, item.access, level, admin=admin)
+                ]
                 if status in ("on", "always")
                 else [],
                 "switch": None
@@ -149,21 +166,6 @@ def _refuse(request: Request, session: Session, detail: str, **extra: Any) -> Re
     return JSONResponse({"detail": detail, **extra}, status_code=409)
 
 
-def _set_state(request: Request, session: Session, manifest: Manifest, state: str) -> Response:
-    row = session.get(AppModule, manifest.name)
-    if row is None:
-        row = AppModule(name=manifest.name, version=manifest.version)
-        session.add(row)
-    if row.state != state:
-        row.state = state
-    session.commit()
-    if _wants_html(request):
-        return RedirectResponse(context_url(request, "/apps"), status_code=303)
-    return JSONResponse(
-        {"name": manifest.name, "state": state, "applies": "at next start", "ui": "now"}
-    )
-
-
 @router.get("/apps")
 def apps_page(request: Request, session: Session = Depends(get_session)) -> Response:
     return _page(request, session)
@@ -176,10 +178,17 @@ def apps_json(request: Request, session: Session = Depends(get_session)) -> list
 
 def _switch(request: Request, session: Session, name: str, state: str) -> Response:
     manifest = _manifest(request, name)
-    refusal = switch_refusal(_ordered(request), _states(request, session), manifest, state)
+    refusal = switch(session, _ordered(request), _states(request, session), manifest, state)
     if refusal is not None:
+        session.rollback()
         return _refuse(request, session, refusal.detail, **refusal.extra)
-    return _set_state(request, session, manifest, state)
+    session.commit()
+    if _wants_html(request):
+        return RedirectResponse(context_url(request, "/apps"), status_code=303)
+    loaded = any(m.name == manifest.name for m in request.app.state.manifests)
+    # Off applies at once in every process; on, at once for an app this process loaded.
+    applies = "now" if state == UNINSTALLED or loaded else "at next start"
+    return JSONResponse({"name": manifest.name, "state": state, "applies": applies, "ui": "now"})
 
 
 @router.post("/apps/{name}/uninstall", dependencies=[Depends(require_admin)])

@@ -8,11 +8,18 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from farmcore.core.access import FarmNotSeeded, selected_farm
 from farmcore.core.errors import AUTH_REQUIRED, FARM_DENIED, refusal
 from farmcore.core.identity import resolve_principal
+from farmcore.core.oauth.routes import PUBLIC_PATHS as OAUTH_PATHS
 from farmcore.core.tour import EXIT as TOUR_EXIT
 from farmcore.web import operator_authenticated
 
 # Leaving the tour only drops a cookie, so a browser in any state may do it.
-PUBLIC_PATHS = frozenset({"/health", "/admin/sign-in", "/admin/sign-out", "/login", TOUR_EXIT})
+# On-farm devices push with a bearer token of their own: the route (app weather_push) takes that
+# token only, never a session cookie.
+WEATHER_PUSH = "/weather_push/observations"
+PUBLIC_PATHS = (
+    frozenset({"/health", "/admin/sign-in", "/admin/sign-out", "/login", TOUR_EXIT, WEATHER_PUSH})
+    | OAUTH_PATHS
+)
 
 
 class PrivacyMiddleware:
@@ -29,6 +36,11 @@ class PrivacyMiddleware:
                     r"observations\.json|audit\.json|advice\.json)?",
                     path,
                 )
+            )
+            # "About this model" pages are static spec data (no farm data), linked from the
+            # validation badge on every result, including a share recipient's view.
+            spec_path = path == "/models" or bool(
+                re.fullmatch(r"/models/[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*", path)
             )
             request.state.principal = resolve_principal(request)
             if request.state.principal is not None:
@@ -56,6 +68,7 @@ class PrivacyMiddleware:
                     and path not in PUBLIC_PATHS | {"/logout"}
                     and not path.startswith("/static/")
                     and not recipient_path
+                    and not spec_path
                 ):
                     try:
                         with request.app.state.session_factory() as session:

@@ -36,6 +36,10 @@ x-farmcore: &farmcore
     DEMO_MODE: ${DEMO_MODE:-false}
     DEMO_FARM_IDS: "${DEMO_FARM_IDS:-[]}"
     PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+    # Read by the Connect your agent page (and `farmcore mcp --http`, which Compose does not run).
+    MCP_HTTP_ENABLED: ${MCP_HTTP_ENABLED:-false}
+    MCP_HTTP_HOST: ${MCP_HTTP_HOST:-127.0.0.1}
+    MCP_HTTP_PORT: ${MCP_HTTP_PORT:-8001}
     DISPLAY_TZ: ${DISPLAY_TZ:-Europe/Paris}
     CLOCK_MODE: ${CLOCK_MODE:-replay}
     REPLAY_START: ${REPLAY_START:-}
@@ -51,6 +55,12 @@ x-farmcore: &farmcore
     TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
     TELEGRAM_ALLOWED_USER_IDS: ${TELEGRAM_ALLOWED_USER_IDS:-}
+    OPEN_METEO_BASE_URL: ${OPEN_METEO_BASE_URL:-}
+    OPEN_METEO_SINGLE_RUNS_BASE_URL: ${OPEN_METEO_SINGLE_RUNS_BASE_URL:-}
+    OPEN_METEO_API_KEY: ${OPEN_METEO_API_KEY:-}
+    # Optional Varda Global FieldID lookups (docs/self-hosting.md); empty keeps them off.
+    VARDA_CLIENT_ID: ${VARDA_CLIENT_ID:-}
+    VARDA_CLIENT_SECRET: ${VARDA_CLIENT_SECRET:-}
   volumes:
     # This installation's Whisper model cache (voice notes): downloads once, about 460 MB.
     - whisper-cache:/home/farmcore/.cache/huggingface
@@ -118,11 +128,35 @@ services:
       retries: 6
       start_period: 30s
 
+  # Durable live tasks (today the live forecast fetch): plans due work, runs it with a deadline
+  # and retries the tasks of a worker that died. Idle while the clock replays; web requests only
+  # enqueue. Without it no live forecast is fetched. It also sends the outbox (the Telegram
+  # advice digests), in either clock mode. Several may run (`--scale worker=2`).
+  worker:
+    <<: *farmcore
+    command: ["farmcore", "worker"]
+
   # Telegram long polling: one poller per bot token. Starts only with `--profile telegram`.
   bot:
     <<: *farmcore
     profiles: ["telegram"]
     command: ["farmcore", "bot"]
+
+  # Optional self-hosted Open-Meteo server (upstream AGPL-3.0, its own image, never built into
+  # FarmCore). `docker compose --profile openmeteo up -d`, then set
+  # OPEN_METEO_BASE_URL=http://openmeteo:8080 and, if needed,
+  # OPEN_METEO_SINGLE_RUNS_BASE_URL=http://openmeteo:8080 in .env (docs/self-hosting.md).
+  # The upstream image caches model data from the Open-Meteo open-data distribution.
+  openmeteo:
+    image: ${OPEN_METEO_IMAGE:-ghcr.io/open-meteo/open-meteo:1.8.0}
+    profiles: ["openmeteo"]
+    restart: unless-stopped
+    environment:
+      REMOTE_DATA_DIRECTORY: ${OPEN_METEO_REMOTE_DATA_DIRECTORY:-https://openmeteo.s3.amazonaws.com/data/}
+      CACHE_SIZE: ${OPEN_METEO_CACHE_SIZE:-8GB}
+    volumes:
+      - openmeteo-data:/app/data
+    logging: *logging
 
   # Daily `farmcore backup` as the owner: one bundle (pg_dump + manifest, encrypted with age to
   # BACKUP_RECIPIENT, the owner's public key) into this project's `backups` volume (or the host
@@ -168,3 +202,4 @@ volumes:
   pgdata:
   whisper-cache:
   backups:
+  openmeteo-data:

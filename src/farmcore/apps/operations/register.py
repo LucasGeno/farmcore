@@ -32,8 +32,9 @@ with blank product fields, so a spray is never silently dropped.
   portable `ext_id` rows naming it as `source:key` (e.g. `ign-rpg-2024:<id_parcel>`), sorted, so a
   row can be matched in another tool next to `iacs_parcel_id`. In the demo, that register
   column carries the open RPG polygon id as a stand-in for the IACS reference, not a true
-  IACS/LPIS id. A Varda Global FieldID would be one more alias, source `varda` (`VARDA_SOURCE`),
-  when one is recorded: nothing calls Varda or makes such an id up. Synthetic DG AGRI aliases
+  IACS/LPIS id. A Varda Global FieldID an owner kept (`fields.field_id`) is one more alias,
+  source `varda-gfid` (`VARDA_SOURCE`), with its BoundaryID as `varda-gfid-boundary`; the
+  register never calls Varda or makes such an id up. Synthetic DG AGRI aliases
   are omitted when `props.id_label` is set, as for the NGSI-LD IACS entry. The CSV never carries
   aliases (`to_csv` writes the EU columns only).
 - season export (D4, `since` / `before` / `parcel_id`): the rows of sprays with
@@ -57,24 +58,20 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from farmcore.apps.fields.field_id import GFID_SOURCE
 from farmcore.apps.operations import bbch as bbch_config
 from farmcore.apps.operations import checks as label_checks
-from farmcore.apps.operations import spray_weather
+from farmcore.apps.operations import spray_items, spray_weather
+from farmcore.apps.operations.spray_items import SprayDose, SprayItem
 from farmcore.core.access import ScopedRepository
-from farmcore.core.models.canonical import (
-    ExtId,
-    Log,
-    LogParcel,
-    LogSource,
-    Parcel,
-    Product,
-    Quantity,
-)
+from farmcore.core.models.canonical import ExtId, Log, LogParcel, LogSource, Parcel
+from farmcore.core.models.catalog import LegacyQuantityMap, TypedQuantity
 
 SCOPE = "register:read"
 DEFAULT_EPPO = "VITVI"  # grapevine, Vitis vinifera (EPPO code)
-DEFAULT_TZ = "Europe/Paris"
 _NUMBERED_ALIAS = re.compile(r"^P(\d+)$")
+_FORMULA_STARTS = ("=", "+", "-", "@", "＝", "＋", "－", "＠")
+_DECIMAL_FIELDS = frozenset({"dose", "area_treated_ha"})
 
 FIELDS: tuple[str, ...] = (
     "product_name",
@@ -98,7 +95,7 @@ CHECKS = "checks"
 CSV_FIELDS: tuple[str, ...] = (*FIELDS, CHECKS)
 SAVED_WEATHER = "saved_weather"  # owner opt-in only, after `checks`
 PARCEL_ALIASES = "parcel_aliases"  # JSON exports only (`aliases=True`), last
-VARDA_SOURCE = "varda"  # the slot for a Varda Global FieldID alias, when one is recorded
+VARDA_SOURCE = GFID_SOURCE  # a Varda Global FieldID alias, when an owner kept one
 
 
 def alias_key(alias: str) -> tuple[int, int, str]:
@@ -138,7 +135,7 @@ def _bbch(
 
 
 def _product_cells(
-    q: Quantity | None, product: Product | None, entry: dict[str, Any] | None
+    q: SprayDose | None, product: SprayItem | None, entry: dict[str, Any] | None
 ) -> dict[str, Any]:
     entry = entry or {}
     if product:
@@ -149,23 +146,23 @@ def _product_cells(
     return {
         "product_name": name or "",
         "authorisation_no": product.authorisation_no if product else "",
-        "authorisation_placeholder": bool(product and (product.props or {}).get("placeholder")),
+        "authorisation_placeholder": bool(product and product.placeholder),
         "active_substance": substance or "",
         "dose": str(q.value) if q else "",
         "dose_unit": q.unit if q else "",
     }
 
 
-ProductItem = tuple[Quantity | None, dict[str, Any] | None]
+ProductItem = tuple[SprayDose | None, dict[str, Any] | None]
 
 
-def _product_items(log: Log, quantities: list[Quantity]) -> list[ProductItem]:
+def _product_items(log: Log, quantities: list[SprayDose]) -> list[ProductItem]:
     """Product rates, including unmatched labelled rates, then props-only products."""
     entries: dict[str, Any] = (log.props or {}).get("products") or {}
     items: list[ProductItem] = [
         (q, entries.get(q.label) if q.label is not None else None)
         for q in quantities
-        if q.measure == "rate" and (q.product_id is not None or (q.label and q.label.strip()))
+        if q.rate and (q.item_id is not None or (q.label and q.label.strip()))
     ]
     covered = {q.label for q, _ in items if q is not None}
     items += [(None, entry) for key, entry in entries.items() if key not in covered]
@@ -178,22 +175,41 @@ def product_summaries(
     """Each log's products as the register cards read them (`product_name`, `dose`,
     `dose_unit`, the register's own cells), one per product name; a log with no named product
     gets an empty list. For the recent records and timelines, read under the caller's scope."""
-    ids = [log.id for log in logs]
-    quantities_of: dict[int, list[Quantity]] = defaultdict(list)
-    if ids:
-        for q in repo.list(Quantity, Quantity.log_id.in_(ids), scope=scope, order_by=Quantity.id):
-            quantities_of[q.log_id].append(q)
-    product_ids = {q.product_id for qs in quantities_of.values() for q in qs if q.product_id}
-    products = (
-        {p.id: p for p in repo.list(Product, Product.id.in_(product_ids), scope=scope)}
-        if product_ids
-        else {}
+    # Only corrected legacy records override the existing summary. Entered-only records
+    # keep their pre-correction display; moved rows remain evidence, never current amounts.
+    moved_logs = select(TypedQuantity.log_id).where(
+        TypedQuantity.entered_measure.is_not(None),
+        TypedQuantity.id.in_(select(LegacyQuantityMap.typed_quantity_id)),
+    )
+    entered: dict[int, list[TypedQuantity]] = defaultdict(list)
+    for q in repo.list(
+        TypedQuantity,
+        TypedQuantity.log_id.in_([log.id for log in logs if log.type == "fertilise"]),
+        TypedQuantity.log_id.in_(moved_logs),
+        TypedQuantity.entered_measure.is_(None),
+        scope=scope,
+        order_by=TypedQuantity.id,
+    ):
+        entered[q.log_id].append(q)
+    quantities_of = spray_items.doses_for_logs(repo, [log.id for log in logs], scope=scope)
+    products = spray_items.items_by_id(
+        repo, {q.item_id for qs in quantities_of.values() for q in qs}, scope=scope
     )
     out: dict[int, list[dict[str, Any]]] = {}
     for log in logs:
+        if log.id in entered:
+            out[log.id] = [
+                {
+                    "product_name": q.label or log.name,
+                    "dose": str(q.entered_value),
+                    "dose_unit": q.entered_unit,
+                }
+                for q in entered[log.id]
+            ]
+            continue
         named: dict[str, dict[str, Any]] = {}
         for q, entry in _product_items(log, quantities_of[log.id]):
-            product = products.get(q.product_id) if q and q.product_id else None
+            product = products.get(q.item_id) if q and q.item_id else None
             cells = _product_cells(q, product, entry)
             if cells["product_name"]:
                 named.setdefault(cells["product_name"], cells)
@@ -206,8 +222,8 @@ def product_summaries(
 def _applications(
     spray_logs: list[Log],
     parcels_of: dict[int, list[Parcel]],
-    quantities_of: dict[int, list[Quantity]],
-    products: dict[int, Product],
+    quantities_of: dict[int, list[SprayDose]],
+    products: dict[int, SprayItem],
     zone: ZoneInfo,
 ) -> list[label_checks.Application]:
     """One application per log × parcel × known product, for the checks."""
@@ -215,9 +231,9 @@ def _applications(
     for log in spray_logs:
         day = log.ts_start.astimezone(zone).date()
         for q in quantities_of[log.id]:
-            if q.measure != "rate":
+            if not q.rate:
                 continue
-            product = products.get(q.product_id) if q.product_id is not None else None
+            product = products.get(q.item_id) if q.item_id is not None else None
             if product is None:
                 continue
             label = label_checks.Label.from_props(product.props)
@@ -230,6 +246,7 @@ def _applications(
                         day=day,
                         parcel=parcel.alias,
                         product_id=product.id,
+                        product_ref=product.ref,
                         product_name=product.name,
                         substance=product.active_substance,
                         dose_kg_ha=dose,
@@ -239,7 +256,7 @@ def _applications(
     return out
 
 
-def preview_checks(repo: ScopedRepository, pending: Log, now: datetime, *, tz=DEFAULT_TZ):
+def preview_checks(repo: ScopedRepository, pending: Log, now: datetime, *, tz: str):
     """Read-only estimate including this pending spray; confirmation rechecks saved facts.
 
     Other drafts and future sprays never affect the preview. This does not confirm, run jobs,
@@ -252,15 +269,13 @@ def preview_checks(repo: ScopedRepository, pending: Log, now: datetime, *, tz=DE
     ids = [log.id for log in spray_logs]
     links = repo.list(LogParcel, LogParcel.log_id.in_(ids), scope=SCOPE)
     parcels = {p.id: p for p in repo.list(Parcel, scope=SCOPE)}
-    quantities = repo.list(Quantity, Quantity.log_id.in_(ids), scope=SCOPE)
-    product_ids = {q.product_id for q in quantities if q.product_id is not None}
-    products = {p.id: p for p in repo.list(Product, Product.id.in_(product_ids), scope=SCOPE)}
+    quantities_of = spray_items.doses_for_logs(repo, ids, scope=SCOPE)
+    products = spray_items.items_by_id(
+        repo, {q.item_id for qs in quantities_of.values() for q in qs}, scope=SCOPE
+    )
     parcels_of = defaultdict(list)
-    quantities_of = defaultdict(list)
     for link in links:
         parcels_of[link.log_id].append(parcels[link.parcel_id])
-    for q in quantities:
-        quantities_of[q.log_id].append(q)
     apps = _applications(spray_logs, parcels_of, quantities_of, products, ZoneInfo(tz))
     return [check.as_dict() for check in label_checks.spray_checks(pending.id, apps)]
 
@@ -407,7 +422,7 @@ def register_rows(
     repo: ScopedRepository,
     now: datetime,
     *,
-    tz: str = DEFAULT_TZ,
+    tz: str,
     checks: bool = False,
     weather: bool = False,
     aliases: bool = False,
@@ -435,22 +450,14 @@ def register_rows(
         p.id: p
         for p in repo.list(Parcel, Parcel.id.in_({link.parcel_id for link in links}), scope=SCOPE)
     }
-    quantities = repo.list(
-        Quantity, Quantity.log_id.in_(log_ids), scope=SCOPE, order_by=Quantity.id
-    )
-    product_ids = {q.product_id for q in quantities if q.product_id is not None}
-    products = (
-        {p.id: p for p in repo.list(Product, Product.id.in_(product_ids), scope=SCOPE)}
-        if product_ids
-        else {}
+    quantities_of = spray_items.doses_for_logs(repo, log_ids, scope=SCOPE)
+    products = spray_items.items_by_id(
+        repo, {q.item_id for qs in quantities_of.values() for q in qs}, scope=SCOPE
     )
 
     parcels_of: dict[int, list[Parcel]] = defaultdict(list)
     for link in links:
         parcels_of[link.log_id].append(parcels[link.parcel_id])
-    quantities_of: dict[int, list[Quantity]] = defaultdict(list)
-    for q in quantities:
-        quantities_of[q.log_id].append(q)
 
     zone = ZoneInfo(tz)
     checks_of: dict[int, list[label_checks.Check]] = (
@@ -481,7 +488,7 @@ def register_rows(
                 log, local.date(), crop_eppo, configured=props.get("bbch_config", True)
             )
             for q, entry in items:
-                product = products.get(q.product_id) if q and q.product_id else None
+                product = products.get(q.item_id) if q and q.item_id else None
                 cells = {
                     **_product_cells(q, product, entry),
                     "date": local.strftime("%Y-%m-%d"),
@@ -508,31 +515,38 @@ def register_rows(
     return rows
 
 
-def _csv_cell(value: Any) -> Any:
+def _csv_cell(value: Any, *, decimal: bool = False) -> Any:
     if value is True:
         return "yes"
     if value is False or value is None:
         return ""
+    if (
+        isinstance(value, str)
+        and not decimal
+        and (value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(_FORMULA_STARTS))
+    ):
+        return "'" + value
     return value
 
 
-def to_csv(rows: list[dict[str, Any]], *, weather: bool = False, tz: str = DEFAULT_TZ) -> str:
+def to_csv(rows: list[dict[str, Any]], *, weather: bool = False, tz: str) -> str:
     """CSV text with the `CSV_FIELDS` header; booleans as `yes` / blank, None as blank, the
     checks as one line of words (`checks.summary`); with `weather`, one more `saved_weather`
-    column, every snapshot in words (`spray_weather.summary`), blank when none."""
+    column, every snapshot in words (`spray_weather.summary`), blank when none.
+    Formula-like text is prefixed with an apostrophe for spreadsheet imports."""
     buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
+    writer = csv.writer(buf)
     writer.writerow((*CSV_FIELDS, SAVED_WEATHER) if weather else CSV_FIELDS)
     for row in rows:
-        cells = [_csv_cell(row[name]) for name in FIELDS]
-        cells.append(label_checks.summary(row.get(CHECKS) or []))
+        cells = [_csv_cell(row[name], decimal=name in _DECIMAL_FIELDS) for name in FIELDS]
+        cells.append(_csv_cell(label_checks.summary(row.get(CHECKS) or [])))
         if weather:
-            cells.append(spray_weather.summary(row.get(SAVED_WEATHER) or [], tz))
+            cells.append(_csv_cell(spray_weather.summary(row.get(SAVED_WEATHER) or [], tz)))
         writer.writerow(cells)
     return buf.getvalue()
 
 
-def weather_lines(rows: list[dict[str, Any]], tz: str = DEFAULT_TZ) -> list[str]:
+def weather_lines(rows: list[dict[str, Any]], tz: str) -> list[str]:
     """One spray's saved snapshots in words for its card: each source's snapshot once across
     the spray's rows (they share each source's entry object), in row order (by parcel, then
     source id), labelled with the parcels whose rows carry it (the source's own parcels, never

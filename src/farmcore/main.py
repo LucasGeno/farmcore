@@ -13,10 +13,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from farmcore import __version__
 from farmcore.composition import compose_spray_weather_reader
-from farmcore.core import errors, jobs, registry
+from farmcore.core import errors, registry
 from farmcore.core.cookie_scope import InstallationCookies
 from farmcore.core.identity import require_csrf
 from farmcore.core.manifest import Manifest
+from farmcore.core.oauth.fetch import MetadataFetcher
 from farmcore.core.privacy import PrivacyMiddleware
 from farmcore.core.startup import (
     STATE_OK,
@@ -50,11 +51,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        jobs.start(app)
         try:
             yield
         finally:
-            jobs.shutdown(app)
             if engine is not None:
                 engine.dispose()
 
@@ -94,6 +93,7 @@ def create_app(
     registry.load(app, session_factory, manifests)
     # Saved spray weather: from the discovered apps; Weather's live state is read at capture.
     app.state.spray_weather_reader = compose_spray_weather_reader(app.state.all_manifests)
+    app.state.oauth_fetch = MetadataFetcher()  # client ID metadata documents (core/oauth)
 
     @app.get("/health")
     def health(response: Response, session: Session = Depends(get_session)) -> dict:
@@ -115,7 +115,7 @@ def create_app(
         if any(m.name == "today" for m in request.app.state.manifests):
             return RedirectResponse(context_url(request, "/today/"))
         for manifest in request.app.state.manifests:
-            if manifest.nav is not None:
+            if manifest.name != "core" and manifest.nav is not None:
                 return RedirectResponse(context_url(request, manifest.nav[1]))
         return RedirectResponse("/health")
 

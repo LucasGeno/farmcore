@@ -3,9 +3,13 @@
 - `GET /share/`: the grants table (non-owner `data_grant` rows of the selected farm, newest first,
   `audit:read`), the access log and the export links. Admins also get the grant form and a Revoke
   button per active grant; anonymous visitors see the same page read-only.
-- `POST /share/grants`, `POST /share/grants/{id}/revoke`: admin only (`require_admin`), 303 to
-  `/share/`; invalid input is a plain-words 422: the page again for a browser, the typed values
-  kept and the message next to its field.
+- `POST /share/grants`, `POST /share/grants/{id}/revoke`: farm owner (`require_farm_owner`), 303
+  to `/share/`; invalid input is a plain-words 422: the page again for a browser, the typed values
+  kept and the message next to its field. Revoking a token's grant revokes the token.
+- `GET /share/connect`: "Connect your agent": the MCP URL, reachability (probed only in the Expert
+  view, never with a token), and copy-paste setup for token clients; owner only.
+- `POST /share/tokens`: a signed-in farm owner issues an agent token (a grant plus a hashed
+  token); 201 with the token shown once and `Cache-Control: no-store`.
 
 Never renders a raw chat id, a `tg:` ref, a cookie or the admin token (actors are named or
 masked by `service.access_rows`).
@@ -26,16 +30,34 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from farmcore.apps.operations import register
-from farmcore.apps.share import config, ngsi, service
-from farmcore.core.access import OWNER, Repo, ScopeDenied, ScopedRepository, require_farm_owner
+from farmcore.apps.share import config, connect, ngsi, service
+from farmcore.core import representations
+from farmcore.core.access import (
+    OWNER,
+    TOKEN_SCOPES,
+    Repo,
+    ScopeDenied,
+    ScopedRepository,
+    require_farm_owner,
+)
 from farmcore.core.clock import get_clock
 from farmcore.core.errors import wants_html
+from farmcore.core.farm_location import farm_time_zone
 from farmcore.core.identity import canonical_login, principal_for
-from farmcore.core.models.canonical import Advice, DataGrant, LlmAudit, Observation, Parcel
-from farmcore.core.models.identity import LocalIdentity
+from farmcore.core.models.canonical import (
+    DataGrant,
+    Farm,
+    LlmAudit,
+    Parcel,
+)
+from farmcore.core.models.identity import AccessToken, LocalIdentity
+from farmcore.core.models.weather import WeatherObservation
+from farmcore.core.representations import Representation, Version, negotiate, stamp
 from farmcore.core.routes_clock import require_admin
+from farmcore.core.weather import attribution
+from farmcore.core.weather.store import held
 from farmcore.db import get_session
-from farmcore.web import context_url, is_admin, operator_authenticated, render
+from farmcore.web import app_is_on, context_url, is_admin, is_expert, operator_authenticated, render
 
 router = APIRouter()
 
@@ -61,7 +83,13 @@ GRANTEE_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _tz(request: Request) -> str:
+def _tz(request: Request, repo: ScopedRepository) -> str:
+    """The selected farm's own time zone, else the installation `display_tz`."""
+    return farm_time_zone(repo.session.get(Farm, repo.farm_id), request.app.state.settings)
+
+
+def _installation_tz(request: Request) -> str:
+    """The installation zone for `/received`, whose grants span farms."""
     return request.app.state.settings.display_tz
 
 
@@ -79,7 +107,7 @@ def _window(
     now = get_clock(repo.session, request.app.state.settings).now()
     try:
         (since, until, before), chosen = register.export_filter(
-            repo, now, _tz(request), season=season, parcel_id=parcel
+            repo, now, _tz(request, repo), season=season, parcel_id=parcel
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Parcel not found") from exc
@@ -91,7 +119,7 @@ def _exports(
 ) -> dict[str, Any]:
     """Sharing's export choices: seasons with sprays (default: the current one, for the demo)
     or all seasons, the parcels (default: all), and the export links narrowed to them."""
-    tz = _tz(request)
+    tz = _tz(request, repo)
     choices = register.seasons(repo, _clock_now(request, repo), tz)
     chosen_season: int | None = choices[0]
     if season == ALL_SEASONS:
@@ -122,7 +150,9 @@ def scope_items(scopes: list[str]) -> list[dict[str, str]]:
     return [{"scope": s, "words": config.SCOPE_WORDS.get(s, s)} for s in scopes]
 
 
-def _grant_view(grant: DataGrant, now: datetime, tz: str) -> dict[str, Any]:
+def _grant_view(
+    grant: DataGrant, now: datetime, tz: str, token: AccessToken | None = None
+) -> dict[str, Any]:
     return {
         "id": grant.id,
         "grantee": grant.grantee,
@@ -132,6 +162,10 @@ def _grant_view(grant: DataGrant, now: datetime, tz: str) -> dict[str, Any]:
         "valid_to": service.local_date(grant.valid_to, tz) if grant.valid_to else "no end date",
         "revoked_at": grant.revoked_at,
         "status": service.grant_status(grant, now),
+        "token": token is not None,
+        "last_used": (
+            service.local_time(token.last_used_at, tz) if token and token.last_used_at else "never"
+        ),
     }
 
 
@@ -149,7 +183,7 @@ def received(request: Request, session: Session = Depends(get_session)):
         request,
         "share/received.html",
         grants=[
-            _grant_view(g, datetime.now(UTC), _tz(request))
+            _grant_view(g, datetime.now(UTC), _installation_tz(request))
             for g in grants
             if service.is_shareable_grant(g)
             and service.grant_status(g, datetime.now(UTC)) == "active"
@@ -183,15 +217,24 @@ def _index_page(
     *,
     form: dict[str, str] | None = None,
     errors: dict[str, str] | None = None,
+    token_form: dict[str, Any] | None = None,
+    token_errors: dict[str, str] | None = None,
+    issued: dict[str, Any] | None = None,
 ) -> HTMLResponse:
-    """The Sharing page; `form` and `errors` refill the grant form after a refused grant."""
+    """The Sharing page; `form` and `errors` refill the grant form after a refused grant,
+    `token_form` and `token_errors` the token form; `issued` shows a new token, once."""
     now = datetime.now(UTC)
-    grants = repo.list(
-        DataGrant, DataGrant.grantee != OWNER, scope=AUDIT_SCOPE, order_by=DataGrant.id.desc()
-    )
-    tz = _tz(request)
+    grants = [
+        g
+        for g in repo.list(
+            DataGrant, DataGrant.grantee != OWNER, scope=AUDIT_SCOPE, order_by=DataGrant.id.desc()
+        )
+        if not service.is_owner_grant(g)
+    ]
+    tokens = service.grant_tokens(repo, [g.id for g in grants])
+    tz = _tz(request, repo)
     grantees_only = request.query_params.get("who") == WHO_GRANTEES
-    views = [_grant_view(g, now, tz) for g in grants if not service.is_owner_grant(g)]
+    views = [_grant_view(g, now, tz, tokens.get(g.id)) for g in grants]
     if scope != "all":
         wanted = {"stations:read"} if scope == "weather" else {"logs:read", "register:read"}
         views = [g for g in views if any(s["scope"] in wanted for s in g["scopes"])]
@@ -211,6 +254,7 @@ def _index_page(
         grantee_reads_url="/share/?"
         + urlencode({"scope": scope, "status": status, "who": WHO_GRANTEES})
         + "#access-log",
+        farm_tz=tz,
         access=service.access_rows(repo, grantees_only=grantees_only, tz=tz),
         grantees_only=grantees_only,
         access_limit=config.ACCESS_LOG_LIMIT,
@@ -225,7 +269,67 @@ def _index_page(
         purpose_max_len=config.PURPOSE_MAX_LEN,
         grant_form=form or {},
         grant_errors=errors or {},
+        token_scopes=scope_items(sorted(TOKEN_SCOPES)),
+        token_form=token_form or {},
+        token_errors=token_errors or {},
+        token_max_days=config.TOKEN_MAX_DAYS,
+        issued=issued,
         **_exports(request, repo, season, int(parcel) if ASCII_INT.fullmatch(parcel) else None),
+    )
+
+
+def get_probe_transport() -> None:
+    """The reachability probe's HTTP transport: the real network, replaced in tests."""
+    return None
+
+
+@router.get("/connect", response_class=HTMLResponse)
+def connect_page(
+    request: Request,
+    repo: Repo,
+    transport: Annotated[Any, Depends(get_probe_transport)],
+) -> HTMLResponse:
+    if not operator_authenticated(request):
+        require_farm_owner(request, repo)
+    return _connect_page(request, repo, transport)
+
+
+def _connect_page(
+    request: Request,
+    repo: ScopedRepository,
+    transport: Any = None,
+    *,
+    token_form: dict[str, Any] | None = None,
+    token_errors: dict[str, str] | None = None,
+    issued: dict[str, Any] | None = None,
+) -> HTMLResponse:
+    settings = request.app.state.settings
+    url = connect.mcp_url(settings)
+    # The probe is a network call: only the Expert view, which asks to see it, pays for it.
+    status = connect.reachability(settings, transport) if is_expert(request) else None
+    return render(
+        request,
+        "share/connect.html",
+        mcp_url=url,
+        mcp_enabled=settings.mcp_http_enabled,
+        oauth_enabled=settings.mcp_oauth_enabled,
+        local_only=connect.is_loopback(url),
+        probe=status,
+        snippets=connect.snippets(url),
+        operator=operator_authenticated(request),
+        token_placeholder=connect.TOKEN_PLACEHOLDER,
+        farm_id=repo.farm_id,
+        token_scopes=scope_items(sorted(TOKEN_SCOPES)),
+        token_form=token_form or {},
+        token_errors=token_errors or {},
+        token_max_days=config.TOKEN_MAX_DAYS,
+        grantee_max_len=config.GRANTEE_MAX_LEN,
+        purpose_max_len=config.PURPOSE_MAX_LEN,
+        default_valid_to=(
+            datetime.now(UTC).astimezone(ZoneInfo(_tz(request, repo))).date()
+            + timedelta(days=config.DEFAULT_VALID_DAYS)
+        ).isoformat(),
+        issued=issued,
     )
 
 
@@ -249,7 +353,7 @@ def create(
     purpose: str = Form(""),
     valid_to: str = Form(""),
 ) -> Response:
-    tz = _tz(request)
+    tz = _tz(request, repo)
     try:
         try:
             normalized = canonical_login(recipient_login)
@@ -291,8 +395,88 @@ def create(
     return RedirectResponse(context_url(request, "/share/"), status_code=303)
 
 
-def _ld_json(entities: list[dict[str, Any]]) -> JSONResponse:
-    return JSONResponse(entities, media_type=ngsi.MEDIA_TYPE)
+@router.post("/tokens", dependencies=[Depends(require_farm_owner)])
+def create_token(
+    request: Request,
+    repo: Repo,
+    name: str = Form(""),
+    scope: Annotated[list[str], Form()] = [],  # noqa: B006 (FastAPI copies the default)
+    purpose: str = Form(""),
+    valid_to: str = Form(""),
+    origin: str = Form(""),
+) -> Response:
+    """Issue a personal access token for the signed-in owner's agent and show it once, in this
+    response only (never a redirect: the token must not travel in a URL or a cookie)."""
+    principal = principal_for(request)
+    if principal is None:
+        raise HTTPException(403, "Sign in as a farm owner to issue an agent token.")
+    tz = _tz(request, repo)
+    try:
+        grant, raw = service.create_token(
+            repo,
+            creator_id=principal.identity_id,
+            name=name,
+            scopes=scope,
+            purpose=purpose,
+            valid_to=_valid_to(valid_to, tz),
+            tz=tz,
+        )
+    except service.InvalidGrant as exc:
+        if not wants_html(request):
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        typed = {"name": name, "scope": scope, "purpose": purpose, "valid_to": valid_to}
+        errors = {exc.field: str(exc)}
+        if origin == "connect":
+            page = _connect_page(request, repo, token_form=typed, token_errors=errors)
+        else:
+            page = _index_page(request, repo, token_form=typed, token_errors=errors)
+        page.status_code = 422
+        page.headers["Cache-Control"] = "no-store"
+        return page
+    except PermissionError as exc:
+        raise HTTPException(403, "Farm owner required.") from exc
+    shown = {"name": grant.grantee, "token": raw}
+    if origin == "connect":
+        page = _connect_page(request, repo, issued=shown)
+    else:
+        page = _index_page(request, repo, issued=shown)
+    page.status_code = 201
+    page.headers["Cache-Control"] = "no-store"
+    return page
+
+
+def _ld_json(entities: list[dict[str, Any]], version: Version) -> JSONResponse:
+    response = JSONResponse(entities, media_type=ngsi.MEDIA_TYPE)
+    return stamp(response, ngsi.REPRESENTATION.name, version)
+
+
+@router.get("/register.csv")
+def export_register(
+    request: Request, repo: Repo, season: Season = None, parcel: ParcelId = None
+) -> Response:
+    """A third-party copy: legacy saved weather has no receipt licence provenance."""
+    tz = _tz(request, repo)
+    since, until, before, parcel_id = _window(request, repo, season, parcel)
+    rows = register.register_rows(
+        repo,
+        until,
+        tz=tz,
+        checks=True,
+        weather=False,
+        since=since,
+        before=before,
+        parcel_id=parcel_id,
+    )
+    chosen = repo.get(Parcel, parcel_id, scope="register:read") if parcel_id else None
+    name = register.export_filename("spray-register", "csv", season, chosen)
+    return Response(
+        register.to_csv(rows, tz=tz),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Weather-Omitted": "Saved weather omitted: receipt licence provenance unavailable",
+        },
+    )
 
 
 @router.get("/ngsi-ld.json")
@@ -301,8 +485,15 @@ def export_ngsi(
 ) -> JSONResponse:
     """The selected farm's done sprays as `AgriParcelOperation` entities (`register:read`);
     `season` / `parcel` narrow them (D4)."""
+    repo.check(ngsi.SCOPE, "log")  # authorisation before the version: a 403 is never a 400
+    version = negotiate(request, ngsi.REPRESENTATION.name)
     since, until, before, parcel_id = _window(request, repo, season, parcel)
-    return _ld_json(ngsi.export(repo, until, since=since, before=before, parcel_id=parcel_id))
+    return _ld_json(
+        ngsi.export(
+            repo, until, since=since, before=before, parcel_id=parcel_id, version=version.number
+        ),
+        version,
+    )
 
 
 @router.post("/grants/{grant_id}/revoke", dependencies=[Depends(require_farm_owner)])
@@ -310,7 +501,7 @@ def revoke(request: Request, repo: Repo, grant_id: int) -> RedirectResponse:
     if not 0 < grant_id <= MAX_ID:
         raise HTTPException(404, "Not found.")
     try:
-        service.revoke_grant(repo, grant_id, tz=_tz(request))
+        service.revoke_grant(repo, grant_id, tz=_tz(request, repo))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Not found.") from exc
     return RedirectResponse(context_url(request, "/share/"), status_code=303)
@@ -370,15 +561,36 @@ def _banner(grant: DataGrant, tz: str) -> dict[str, Any]:
 
 
 def _observations(repo: ScopedRepository, now: datetime, limit: int) -> list[dict[str, Any]]:
-    """The farm's latest station observations up to `now` (`stations:read`)."""
-    rows = repo.list(
-        Observation,
-        Observation.ts <= now,
+    """The farm's latest station observations up to `now` (`stations:read`), as known at `now`
+    (a provisional value gives way to its final one, `weather.store.held`): on a grant, only
+    those whose licence allows redistribution (the repository's licence gate)."""
+    rows = held(
+        repo,
+        WeatherObservation.period_end <= now,
+        as_of=now,
         scope=STATIONS_SCOPE,
-        order_by=Observation.ts.desc(),
+        order_by=(WeatherObservation.period_end.desc(), WeatherObservation.variable),
         limit=limit,
     )
-    return [{"ts": o.ts.isoformat(), "variable": o.variable, "value": o.value} for o in rows]
+    return [
+        {
+            "ts": o.period_end.isoformat(),
+            "variable": o.variable,
+            "unit": o.unit,
+            "value": float(o.value),
+        }
+        for o in rows
+    ]
+
+
+def _weather_sources(repo: ScopedRepository) -> dict[str, Any]:
+    """What the grant shares (with attribution), and a generic note on what the licence gate
+    withholds: from the grant's scope, never from the farm's withheld data (which a grant view
+    cannot tell from none)."""
+    return {
+        "sources": [s.as_json() for s in attribution.shared(attribution.sources(repo))],
+        "withheld": attribution.withheld_note(repo),
+    }
 
 
 def _audit(request: Request, repo: ScopedRepository, limit: int) -> list[dict[str, Any]]:
@@ -390,6 +602,10 @@ def _audit(request: Request, repo: ScopedRepository, limit: int) -> list[dict[st
         {"id": r.id, "ts": r.ts.isoformat(), "adapter": r.adapter, "status": r.status} for r in rows
     ]
 
+
+ADVICE_UNAVAILABLE = "Unavailable: crop protection is not installed, so advice cannot be read."
+# The grantee's advice.json: v1 is one current row per parcel, redacted (api-compatibility.md).
+ADVICE = representations.register(Representation("advice", (Version(1),), default=1))
 
 # What a denied grantee read says, per resource (plain words, no data).
 NOT_SHARED: dict[str, str] = {
@@ -443,7 +659,7 @@ def _denied(key: str) -> HTTPException:
 
 @router.get("/as/{grant_id}/", response_class=HTMLResponse)
 def grantee_page(request: Request, repo: GrantRepo) -> HTMLResponse:
-    tz = _tz(request)
+    tz = _tz(request, repo)
     now = _clock_now(request, repo)
     rows = _register(repo, now, tz)
     probes = []
@@ -461,12 +677,27 @@ def grantee_page(request: Request, repo: GrantRepo) -> HTMLResponse:
         request,
         "share/grantee.html",
         grant=_banner(repo.grant, tz),
+        farm_tz=tz,
         now=now,
         columns=GRANTEE_COLUMNS,
         register_shared=rows is not None,
         register_denied=NOT_SHARED["register"],
         rows=[[row[name] for name, _label in GRANTEE_COLUMNS] for row in rows or []],
         probes=probes,
+        advice_reason=(
+            (
+                service.current_advice(repo, now, tz)[1]
+                if app_is_on(request, "advisor")
+                else ADVICE_UNAVAILABLE
+            )
+            if "advice:read" in repo.grant.scopes
+            else None
+        ),
+        weather=(
+            _weather_sources(repo)
+            if any(p["key"] == "stations" and p["shared"] for p in probes)
+            else None
+        ),
     )
 
 
@@ -479,7 +710,13 @@ def grantee_register(
     except ScopeDenied as exc:
         raise _denied("register") from exc
     rows = _register(
-        repo, until, _tz(request), aliases=True, since=since, before=before, parcel_id=parcel_id
+        repo,
+        until,
+        _tz(request, repo),
+        aliases=True,
+        since=since,
+        before=before,
+        parcel_id=parcel_id,
     )
     if rows is None:
         raise _denied("register")
@@ -491,8 +728,15 @@ def grantee_ngsi(
     request: Request, repo: GrantRepo, season: Season = None, parcel: ParcelId = None
 ) -> JSONResponse:
     try:
+        repo.check(ngsi.SCOPE, "log")  # authorisation before the version: a 403 is never a 400
+        version = negotiate(request, ngsi.REPRESENTATION.name)
         since, until, before, parcel_id = _window(request, repo, season, parcel)
-        return _ld_json(ngsi.export(repo, until, since=since, before=before, parcel_id=parcel_id))
+        return _ld_json(
+            ngsi.export(
+                repo, until, since=since, before=before, parcel_id=parcel_id, version=version.number
+            ),
+            version,
+        )
     except ScopeDenied as exc:
         raise _denied("register") from exc
 
@@ -500,7 +744,8 @@ def grantee_ngsi(
 @router.get("/as/{grant_id}/observations.json")
 def grantee_observations(request: Request, repo: GrantRepo) -> JSONResponse:
     try:
-        return JSONResponse(_observations(repo, _clock_now(request, repo), PROBE_LIMIT))
+        observations = _observations(repo, _clock_now(request, repo), PROBE_LIMIT)
+        return JSONResponse({"observations": observations, **_weather_sources(repo)})
     except ScopeDenied as exc:
         raise _denied("stations") from exc
 
@@ -516,16 +761,23 @@ def grantee_audit(request: Request, repo: GrantRepo) -> JSONResponse:
 @router.get("/as/{grant_id}/advice.json")
 def grantee_advice(request: Request, repo: GrantRepo) -> JSONResponse:
     try:
-        rows = repo.list(
-            Advice,
-            Advice.evaluated_at <= _clock_now(request, repo),
-            scope="advice:read",
-            order_by=(Advice.evaluated_at.desc(), Advice.id.desc()),
-            limit=50,
-        )
+        # Without crop protection its `advice` resource is undeclared, so the scope check would
+        # say "not shared" to a grant that does share advice: say it is not installed instead.
+        if not app_is_on(request, "advisor") and "advice:read" in (repo.grant.scopes or ()):
+            raise HTTPException(409, ADVICE_UNAVAILABLE)
+        repo.check("advice:read", "advice")
+        if not app_is_on(request, "advisor"):
+            # Guard before the service imports the optional crop-protection package.
+            raise HTTPException(409, ADVICE_UNAVAILABLE)
+        version = negotiate(request, ADVICE.name)  # after authorisation: a 403 is never a 400
+        rows, _ = service.current_advice(repo, _clock_now(request, repo), _tz(request, repo))
     except ScopeDenied as exc:
         raise HTTPException(403, "Not shared: this grant does not include advice.") from exc
     current_inputs = "not_loaded" if "stations:read" in repo.grant.scopes else "not_authorized"
-    return JSONResponse(
-        [{**service.shared_advice(row), "current_inputs_status": current_inputs} for row in rows]
+    response = JSONResponse(
+        [
+            {**service.shared_advice(row), "current_inputs_status": current_inputs}
+            for row in rows.values()
+        ]
     )
+    return stamp(response, ADVICE.name, version)

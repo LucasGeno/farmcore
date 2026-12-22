@@ -4,6 +4,7 @@
    supplies its own identity. History and the Operations feed are separate views there.
    Keep the existing fact/rule hooks; density follows the explicit preference. #}
 {% from "core/_ui.html" import decision_chip, card, pill, priority_badge, priority_why %}
+{% from "core/_validation.html" import validation_badge with context %}
 {% from "core/_icons.html" import icon %}
 {% from "core/_fragment.html" import fragment_slot %}
 {% macro h2(id, text) %}<h2 id="{{ id }}" class="text-[13px] font-semibold uppercase tracking-wider text-muted">{{ text }}</h2>{% endmacro %}
@@ -14,11 +15,10 @@
 {% call card("border-l-[6px] " ~ band, {"aria-labelledby": "parcel-title"}) %}
   <div class="flex flex-wrap items-center justify-between gap-2">
     {% if workspace %}<h2 id="parcel-title" class="text-lg font-semibold">Current protection</h2>{% else %}<div class="flex min-w-0 items-center gap-3">{{ parcel_shape(parcel.id, "large") }}<h1 id="parcel-title" class="min-w-0 break-words text-xl font-semibold tracking-tight">{{ parcel.alias }} · {{ parcel.name }}</h1></div>{% endif %}
-    <span id="decision-badge" data-decision="{{ advice.decision }}">{{ decision_chip(advice.decision, advice.chip_label) }}</span>
+    <span class="flex flex-wrap items-center gap-2"><span id="decision-badge" data-decision="{{ advice.decision }}">{{ decision_chip(advice.decision, advice.chip_label) }}</span>{% if advice.id is not none %}{{ validation_badge("advisor.spray", stored=advice.model_validation) }}{% endif %}</span>
   </div>
   <p id="lead" class="mt-3 text-[18px] font-semibold sm:text-[20px] leading-snug">{{ advice.lead }}</p>
   <p id="headline" class="mt-2 text-[13px] text-muted">{{ advice.headline }}</p>
-  {% if advice.id is not none %}<p data-config-version class="mt-2 text-sm text-muted">{% if advice.config_version.status == 'legacy-unversioned' %}Legacy · unversioned parameters{% else %}Parameter version {{ advice.config_version.id }} · {{ advice.config_version.status }}. Human opinion is not proof of field accuracy.{% endif %}</p>{% endif %}
   {% if advice.priority %}
   <div class="mt-3 flex flex-col items-start gap-1" data-fact="priority">
     <span class="text-[13px] text-muted">Spraying priority</span>
@@ -33,14 +33,21 @@
   </p>
 {% endcall %}
 
+{% if advice.id is not none and not is_tour and (is_farm_owner or member_role == 'advisor') and manifests|selectattr("name", "equalto", "review")|list %}
+<div class="fc-script-only">{{ fragment_slot("advisor-check-" ~ advice.id, "Advisor check", farm_url("/review/assessments/" ~ advice.id ~ "/card"), wrapper_class="mt-4") }}</div>
+<noscript><p class="mt-4"><a class="inline-flex min-h-[44px] items-center rounded-lg border border-line px-4 font-semibold" href="{{ farm_url('/review/assessments/' ~ advice.id) }}">Advisor check</a></p></noscript>
+{% endif %}
+
 {% if not workspace %}{{ parcel_aerial(parcel.id, "advice") }}{% endif %}
 
 {% if advice.id is not none %}
 {% if advice.checklist %}
 {% if advice.checklist|selectattr("met", "none")|list %}<p class="mt-3 text-sm text-wait">Some downy mildew checks have no data. Review the checks below.</p>{% endif %}
-<details data-advice-checklist class="mt-4 rounded-xl border border-line bg-surface p-4"{% if expert %} open{% endif %}>
-<summary class="min-h-[44px] cursor-pointer font-semibold">Downy mildew checks</summary>
-{% call card("mt-4", {"aria-labelledby": "checklist-title"}) %}
+<details data-advice-checklist class="group mt-4 rounded-xl border border-line bg-surface px-4 py-1"{% if expert %} open{% endif %}>
+<summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+  <span>Downy mildew checks</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+</summary>
+{% call card("mt-4 mb-4", {"aria-labelledby": "checklist-title"}) %}
   {{ h2("checklist-title", "Downy mildew check (3-10 rule)") }}
   <ul id="checklist" class="mt-3 divide-y divide-line">
     {% for c in advice.checklist %}
@@ -55,6 +62,40 @@
   </ul>
 {% endcall %}
 </details>
+{% endif %}
+
+{% if rossi %}
+{% call card("mt-4", {"id": "rossi", "data-model": rossi.spec.key, "aria-labelledby": "rossi-title"}) %}
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    {{ h2("rossi-title", "Downy primary infections (Rossi 2008 model)") }}
+    <a href="/models/{{ rossi.spec.key }}" data-validation="{{ rossi.spec.validation.level }}" title="Model validation: {{ rossi.spec.validation.label }}. About this model" class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-xs font-semibold text-muted">{{ icon("info", "h-3.5 w-3.5") }}{{ rossi.spec.validation.label }}</a>
+  </div>
+  <p class="mt-2 text-[13px] text-muted">Shown for comparison. The spray decision above still uses the 3-10 rule.</p>
+  <p class="mt-2 text-[15px]" data-rossi-season>{{ rossi.season }} · hydro-thermal time {{ rossi.ht }}</p>
+  {% if rossi.limited %}<p class="mt-2 text-sm text-wait" data-rossi-limited>{{ rossi.limited }}</p>{% endif %}
+  {% if rossi.infections %}
+  <ul id="rossi-infections" class="mt-2 divide-y divide-line text-[15px]">
+    {% for i in rossi.infections %}
+    <li class="py-2" data-infection="{{ i.raw }}"><span class="font-semibold">Infection {{ i.at }}</span>{% if i.cohorts > 1 %} <span class="text-[13px] text-muted">· {{ i.cohorts }} oospore cohorts</span>{% endif %}<br><span class="text-[13px] text-muted">Symptoms expected {{ i.symptoms }}</span>
+      <details class="mt-1 text-[13px]" data-rossi-trace><summary class="cursor-pointer text-muted">How the model got there</summary>
+        {% for t in i.traces %}
+        <div class="mt-1" data-rossi-cohort="{{ t.start }}">
+          {% if i.traces|length > 1 %}<p class="font-semibold">Cohort {{ loop.index }} of {{ i.traces|length }}: wet event {{ t.start }}</p>{% endif %}
+          <ol class="mt-1 space-y-1">
+            {% for s in t.steps %}<li data-step="{{ s.label }}"><span class="font-semibold">{{ s.label }}</span> {{ s.at }} · {{ s.values }} · <span data-sources>{{ s.sources }}</span>{% if s.missing_before %} · <span class="text-wait">{{ s.missing_before }} missing hour{{ "" if s.missing_before == 1 else "s" }} skipped before this step</span>{% endif %}</li>{% endfor %}
+          </ol>
+        </div>
+        {% endfor %}
+      </details></li>
+    {% endfor %}
+  </ul>
+  {% elif rossi.limited %}
+  <p class="mt-2 text-[15px]" id="rossi-infections" data-rossi-unknown>Primary infections unknown: the model found none in the hours with weather, but a missing hour can hide one ({{ rossi.cohorts }} oospore cohort{{ "" if rossi.cohorts == 1 else "s" }}).</p>
+  {% else %}
+  <p class="mt-2 text-[15px]" id="rossi-infections">No primary infection this season so far ({{ rossi.cohorts }} oospore cohort{{ "" if rossi.cohorts == 1 else "s" }}).</p>
+  {% endif %}
+  <p class="mt-2 text-[13px] text-muted">{% if rossi.wetness == "estimated" %}Leaf wetness estimated from relative humidity {{ assumed() }} · {% endif %}{{ rossi.spec.method.citation }}{% if rossi.spec.method.doi %} · <a class="underline underline-offset-2" href="https://doi.org/{{ rossi.spec.method.doi }}">doi:{{ rossi.spec.method.doi }}</a>{% endif %}</p>
+{% endcall %}
 {% endif %}
 
 {% if advice.protection %}
@@ -85,6 +126,7 @@
     {# Incubation progress is a model detail: Expert view or debug only. #}
     {% if advice.incubation and (expert or debug or advice.incubation_limited) %}<div><dt class="inline font-semibold">Incubation:</dt> <dd class="inline tabular-nums">{{ advice.incubation }}. A risk indicator, not a prediction.</dd></div>{% endif %}
   </dl>
+  {% if advice.id is not none and advice.decision in ('spray', 'wait') and is_farm_owner %}<p class="mt-3"><a class="inline-flex min-h-[44px] items-center text-sm text-brand-700 underline" href="{{ resolved_farm_url('/planning/new?parcel=' ~ parcel.id ~ '&assessment=' ~ advice.id) }}">Plan this spray as a job</a></p>{% endif %}
   {% if advice.replay %}<p id="replay-note" class="mt-2 flex items-center gap-1.5 text-[13px] text-muted">{{ icon("info", "h-3.5 w-3.5") }}Replay: the observed weather stands in for the forecast.</p>{% endif %}
   {% if advice.flags %}
   <ul class="mt-3 space-y-1 text-[15px]">
@@ -95,6 +137,7 @@
 
 <details id="why"{% if expert %} open{% endif %} class="group mt-4 rounded-xl border border-line bg-surface p-4 sm:p-5">
   <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 font-semibold">Details: every rule, threshold and source {{ icon("chevron-down", "h-4 w-4 text-muted transition-transform group-open:rotate-180") }}</summary>
+  <p data-config-version class="mt-2 text-sm text-muted">{% if advice.config_version.status == 'legacy-unversioned' %}Legacy · unversioned parameters{% else %}Parameter version {{ advice.config_version.id }} · {{ advice.config_version.status }}. Human opinion is not proof of field accuracy.{% endif %}</p>
   <p class="mt-1 text-[13px] text-muted">What the advisor checked, the threshold it compared with and where that threshold comes from. {{ assumed() }} marks a default awaiting agronomist confirmation.</p>
   <div class="fc-why mt-2 overflow-x-auto">
     <table class="min-w-full border-collapse text-sm">

@@ -2,6 +2,7 @@
 and the sulphur interval it sets."""
 
 import random
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -51,6 +52,48 @@ def _index(kinds: list[str]) -> int:
 
 def test_three_qualifying_days_reach_60():
     assert _index(["Q", "Q", "Q"]) == 60
+
+
+def test_identical_hourly_temperatures_preserve_gt_risk_regardless_of_order():
+    rows, now = _season(["Q", "Q", "Q"])
+    expected = gubler_thomas(rows, CONFIG, now)
+    # Other weather fields do not affect this temperature-only calculation.
+    duplicated = rows + [replace(o, rr1_mm=1.0) for o in rows]
+    random.Random(1).shuffle(duplicated)
+
+    assert gubler_thomas(duplicated, CONFIG, now) == expected
+    reason = evaluate(duplicated, [], CONFIG, now).reason("powdery_gubler_thomas")
+    assert reason.inputs["index"] == 60
+    assert reason.inputs["interval_days"] == 7
+    assert reason.inputs["incomplete_days"] == 0
+
+
+@pytest.mark.parametrize(
+    "gap", ["missing", "minutes", "seconds", "microseconds", "conflict", "null"]
+)
+def test_ambiguous_hourly_temperatures_cannot_establish_low_pressure(gap):
+    rows, now = _season(["Q", "Q", "Q"])
+    noon = {_local(BLOOM + i * D, 12) for i in range(3)}
+    selected = [o for o in rows if o.ts in noon]
+    if gap in ("conflict", "null"):
+        rows += [replace(o, t_c=36.0 if gap == "conflict" else None) for o in selected]
+        rows += selected  # Later valid duplicates cannot heal a conflict.
+    else:
+        rows = [o for o in rows if o.ts not in noon]
+        if gap != "missing":
+            rows += [replace(o, ts=o.ts + timedelta(**{gap: 1})) for o in selected]
+    expected = gubler_thomas(rows, CONFIG, now)
+    assert expected.incomplete_days == 3
+    assert not any(day.qualifies or day.hot for day in expected.days)
+    for ordered in (rows, list(reversed(rows))):
+        assert gubler_thomas(ordered, CONFIG, now) == expected
+        advice = evaluate(ordered, [], CONFIG, now)
+        reason = advice.reason("powdery_gubler_thomas")
+        assert advice.assessment_status == "limited"
+        assert "data_gap" in advice.flags
+        assert reason.verdict == "not evaluable"
+        assert reason.inputs["risk"] is None
+        assert reason.inputs["interval_days"] is None
 
 
 def test_before_60_a_failing_day_resets_to_zero():
@@ -138,6 +181,61 @@ def test_powdery_cover_in_the_period_lasts_the_gubler_thomas_interval():
     assert "expired" not in advice.flags
 
 
+@pytest.mark.parametrize("age_days", [6, 7, 8, 18])
+@pytest.mark.parametrize("rain_mm", [29.0, 30.0])
+@pytest.mark.parametrize("penetrant_targets", [None, ("powdery",), ("downy",)])
+def test_period_washoff_uses_gt_expiry_for_each_targeted_product(
+    age_days, rain_mm, penetrant_targets
+):
+    sprayed = _local(BLOOM, 6)
+    now = sprayed + age_days * D
+    products = (SULPHUR,)
+    if penetrant_targets is not None:
+        products += (
+            ProductRef(name="penetrant-x", product_type="penetrant", targets=penetrant_targets),
+        )
+    rows = series(
+        _local(BLOOM - 20 * D, 0),
+        now + 6 * H,
+        t=18.0,
+        overrides=rain(sprayed + H, rain_mm, 1),
+    )
+
+    advice = evaluate(rows, [Spray(ts=sprayed, products=products)], CONFIG, now)
+
+    # Existing model assumption: GT sets the lifetime of every powdery-targeting product.
+    expired = age_days >= 18
+    washed = rain_mm >= 30 and (expired or penetrant_targets != ("powdery",))
+    cover = advice.reason("protection_powdery")
+    assert cover.inputs["until"] == sprayed + 18 * D
+    assert cover.inputs["mm_since_spray"] == rain_mm
+    assert cover.verdict == ("washed off" if washed else "expired" if expired else "protected")
+    assert advice.reason("powdery_pass").verdict == (
+        "sulphur due" if washed or expired else "covered"
+    )
+    assert ("washed_off" in advice.flags) is washed
+
+
+@pytest.mark.parametrize("age_days", [6, 8])
+def test_gt_powdery_cover_preserves_downy_washoff_flag(age_days):
+    sprayed = _local(BLOOM, 6)
+    now = sprayed + age_days * D
+    penetrant = ProductRef(name="penetrant-x", product_type="penetrant", targets=("powdery",))
+    rows = series(
+        _local(BLOOM - 20 * D, 0),
+        now + 6 * H,
+        t=18.0,
+        overrides=rain(sprayed + H, 30.0, 1),
+    )
+
+    advice = evaluate(rows, [Spray(ts=sprayed, products=(COPPER, SULPHUR, penetrant))], CONFIG, now)
+
+    assert advice.reason("protection_powdery").verdict == "protected"
+    assert advice.reason("powdery_pass").verdict == "covered"
+    assert advice.reason("protection_downy").verdict == "washed off"
+    assert "washed_off" in advice.flags
+
+
 # --- Sulphur-only pass ----------------------------------------------------------------------
 
 
@@ -153,7 +251,7 @@ def test_sulphur_only_pass_when_never_applied_and_window_open():
     assert advice.decision == "spray"
     assert [p.name for p in advice.products_recommended] == ["sulphur"]
     assert (advice.passes, advice.treatments) == (1, 1)
-    assert advice.reason("downy_3_10").verdict == "no risk"
+    assert advice.reason("downy_3_10").verdict == "no infection event detected"
     assert advice.reason("powdery_pass").verdict == "sulphur due"
     assert advice.reason("spray_window").inputs["sulphur"] is True
     assert advice.next_window[0] == now.replace(minute=0)

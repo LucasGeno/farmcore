@@ -12,18 +12,30 @@ from datetime import datetime
 from typing import Any
 
 from farmcore.apps.advisor import service
+from farmcore.apps.advisor.advice import Advice
 from farmcore.apps.fields import tools as fields_tools
-from farmcore.core.models.canonical import Advice
-from farmcore.core.tools import ToolContext, ToolResult, ToolSpec
+from farmcore.core.model_spec import VALIDATION_LEVELS, validation_words
+from farmcore.core.tools import ToolContext, ToolResult, ToolSpec, object_schema
 
 SCOPE = service.SCOPE
 MAP_PATH = "/fields/"
 MAX_CARD_BUTTONS = 4  # more parcels to spray than this: one "Open map" button instead
 TODAY_FACTS = frozenset(
-    {"parcels", "parcel", "decision", "headline", "advised", "assessment_status", "config_version"}
+    {
+        "parcels",
+        "parcel",
+        "decision",
+        "headline",
+        "advised",
+        "assessment_status",
+        "config_version",
+        "attribution",
+        "model_validation",
+    }
 )
 STATUS_FACTS = frozenset(
     {
+        "attribution",
         "parcel",
         "decision",
         "headline",
@@ -34,6 +46,7 @@ STATUS_FACTS = frozenset(
         "flags",
         "assessment_status",
         "config_version",
+        "model_validation",
     }
 )
 
@@ -44,7 +57,8 @@ TOOLS = (
             "Today's spray advice for every parcel: the advisor's decision (spray, wait, "
             "protected, none) and its one-line headline."
         ),
-        params={},
+        params=object_schema(),
+        effect="read",
         func="farmcore.apps.advisor.tools:today",
         scope=SCOPE,
         keywords=(
@@ -87,7 +101,8 @@ TOOLS = (
             "One parcel's latest advice: decision, headline, protected until, rain since the "
             "last spray, next spray window, recommended products and flags."
         ),
-        params={"parcel": "STRING"},
+        params=object_schema({"parcel": {"type": "string"}}),
+        effect="read",
         func="farmcore.apps.advisor.tools:parcel_status",
         scope=SCOPE,
         keywords=(
@@ -166,7 +181,7 @@ def _fr_detail(row: Advice, ctx: ToolContext) -> str | None:
         line = "Protégée"
         if row.protected_until is not None:
             line += f" jusqu'au {_fr_when(row.protected_until, ctx)}"
-        mm = props.get("mm_since_spray")
+        mm = service.redact_inputs(ctx.repo, props.get("mm_since_spray"))
         if mm is not None:
             mm_s = f"{float(mm):.1f}".replace(".", ",")
             line += f" · {mm_s} mm de pluie depuis le traitement"
@@ -198,10 +213,28 @@ def _version(row) -> dict:
     return {"id": version.get("id"), "status": version.get("status")}
 
 
+def _unavailable(ctx: ToolContext) -> ToolResult | None:
+    """The reason advice cannot be shown to this repository (a grant or token that may not read
+    the inputs, a farm-level reason, no station), as the tool's whole answer; None otherwise.
+    Every surface calls the tools, so none shows advice the advisor page withholds."""
+    reason = service.unavailable_reason(ctx.repo)
+    return ToolResult({"unavailable": reason}, reason) if reason else None
+
+
+def _trust(validations: list[dict], fr: bool) -> str:
+    """How far the models behind these results are checked: the weakest stamped level."""
+    order = list(VALIDATION_LEVELS)
+    weakest = min(validations, key=lambda v: order.index(v["level"]))
+    words = validation_words(weakest, "fr" if fr else "en")
+    return f"Fiabilité : {words}." if fr else f"Trust: {words}."
+
+
 def today(ctx: ToolContext) -> ToolResult:
     """The farm's advice in at most three lines. A parcel without advice up to now is
     `advised: false` and "awaiting advice", never counted as nothing to spray: "Nothing to
     spray today" only when every parcel is evaluated and none is at risk."""
+    if (withheld := _unavailable(ctx)) is not None:
+        return withheld
     parcels = fields_tools.parcels(ctx.repo)
     advice = service.latest_advice(ctx.repo, ctx.now, tz=ctx.tz.key)
     rows: list[tuple[Any, Advice | None]] = [(p, advice.get(p.id)) for p in parcels]
@@ -216,6 +249,12 @@ def today(ctx: ToolContext) -> ToolResult:
                 else "unavailable",
                 "config_version": _version(a) if a else None,
                 "headline": (a.props or {}).get("headline") if a else None,
+                "model_validation": service.model_validation(a) if a else None,
+                **(
+                    {"attribution": (a.props or {}).get("attribution", []) if a else []}
+                    if ctx.repo.grant_view
+                    else {}
+                ),
             }
             for p, a in rows
         ]
@@ -281,6 +320,8 @@ def today(ctx: ToolContext) -> ToolResult:
     if others and evaluated:
         parts = [f"{counts[d]} {words[d]}" for d in others]
         lines.append(("Autres : " if fr else "Others: ") + ", ".join(parts) + ".")
+    if evaluated:  # on the last line: the answer stays at most three lines
+        lines[-1] += " " + _trust([service.model_validation(a) for _, a in evaluated], fr)
     if len(acting) > MAX_CARD_BUTTONS:
         links: tuple[tuple[str, str], ...] = (("Open map", MAP_PATH),)
     else:
@@ -292,6 +333,8 @@ def parcel_status(ctx: ToolContext, parcel: str = "") -> ToolResult:
     found = fields_tools.resolve_parcel(ctx.repo, parcel)
     if found is None:
         return fields_tools.unknown_parcel(ctx)
+    if (withheld := _unavailable(ctx)) is not None:
+        return withheld
     label = fields_tools.label(found)
     fr = ctx.lang == "fr"
     links = ((f"Open card {found.alias}", _card(found.id)),)
@@ -307,8 +350,9 @@ def parcel_status(ctx: ToolContext, parcel: str = "") -> ToolResult:
         "config_version": _version(row),
         "decision": row.decision,
         "headline": props.get("headline"),
+        **({"attribution": props.get("attribution", [])} if ctx.repo.grant_view else {}),
         "protected_until": _local(row.protected_until, ctx),
-        "mm_since_spray": props.get("mm_since_spray"),
+        "mm_since_spray": service.redact_inputs(ctx.repo, props.get("mm_since_spray")),
         "next_window": (
             [_local(row.next_window_start, ctx), _local(row.next_window_end, ctx)]
             if row.next_window_start
@@ -316,15 +360,19 @@ def parcel_status(ctx: ToolContext, parcel: str = "") -> ToolResult:
         ),
         "products": [p.get("name") for p in row.products or []],
         "flags": list(props.get("flags") or []),
+        "model_validation": service.model_validation(row),
     }
+    trust = _trust([facts["model_validation"]], fr)
     if props.get("assessment_status") in ("limited", "unavailable") and row.decision in (
         "none",
         "protected",
     ):
-        return ToolResult(facts=facts, text=f"{label}: {props.get('headline')}", links=links)
+        text = f"{label}: {props.get('headline')}\n{trust}"
+        return ToolResult(facts=facts, text=text, links=links)
     plain = PLAIN["fr" if fr else "en"].get(row.decision, row.decision)
     lines = [f"{label} : {plain}." if fr else f"{label}: {plain}."]
     detail = _fr_detail(row, ctx) if fr else facts["headline"]
     if detail:
         lines.append(detail)
+    lines.append(trust)
     return ToolResult(facts=facts, text="\n".join(lines), links=links)

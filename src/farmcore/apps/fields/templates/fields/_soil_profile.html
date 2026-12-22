@@ -1,0 +1,47 @@
+{%- macro range_text(pair) -%}
+  {{ "%.1f"|format(pair[0]) }}{% if pair[0] != pair[1] %}–{{ "%.1f"|format(pair[1]) }}{% endif %}
+{%- endmacro -%}
+{% from "core/_icons.html" import icon %}
+{%- set snapshot, profile = panel.soil_profile -%}
+{%- set properties = {"ph": "pH", "sand": "Sand", "silt": "Silt", "clay": "Clay", "organic_carbon": "Organic carbon"} -%}
+{%- set source = snapshot.provenance -%}
+<details class="group rounded-xl border border-line bg-surface px-4 py-1">
+  <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+    <span>Demo soil profile</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+  </summary>
+  <p class="text-sm text-muted">
+    Modelled ranges across six depths at {{ source.resolution_m }} m resolution.
+    {% if profile.method == "point" %}Sampled at a representative point inside the parcel.
+    {% else %}Sampled from model cells that intersect the demo outline.{% endif %}
+  </p>
+  <div class="mt-2 overflow-x-auto" tabindex="0" role="region" aria-label="Soil estimates by depth">
+    <table class="w-full text-left text-sm text-muted tabular-nums">
+      <caption class="sr-only">Modelled soil property ranges by depth</caption>
+      <thead>
+        <tr class="border-b border-line">
+          <th scope="col" class="p-2">Depth</th>
+          {% for property, label in properties.items() %}
+          <th scope="col" class="p-2">{{ label }}{% if property != "ph" %} ({{ snapshot.units[property] }}){% endif %}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for depth in snapshot.depths_cm %}
+        {% set index = loop.index0 %}
+        <tr class="border-b border-line">
+          <th scope="row" class="p-2">{{ depth[0] }}–{{ depth[1] }} cm</th>
+          {% for property in properties %}
+          <td class="p-2">{{ range_text(profile.layers[property][index]) }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="mt-2 mb-4 text-sm text-muted">
+    <a href="https://doi.org/10.5194/soil-7-217-2021" class="font-semibold text-brand-700">{{ source.dataset }}</a>
+    via {{ source.provider }} ·
+    <a href="https://creativecommons.org/licenses/by/4.0/" class="font-semibold text-brand-700">{{ source.license }}</a>
+    · snapshot <time datetime="{{ source.retrieved_date }}">{{ source.retrieved_date }}</time>
+  </p>
+</details>

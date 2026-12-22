@@ -26,9 +26,13 @@ from farmcore.apps.chat.extractor import DraftOperation, FakeExtractor
 from farmcore.apps.chat.handlers import ChatDeps
 from farmcore.apps.chat.telegram import FakeTelegramSender
 from farmcore.apps.chat.transcribe import FakeTranscriber, Transcript
+from farmcore.apps.operations.models import CropProtectionItem
 from farmcore.core.clock import set_replay
-from farmcore.core.models.canonical import Farm, Log, Parcel, Product
+from farmcore.core.models.canonical import Farm, Log, Parcel
+from farmcore.core.models.kernel import AppModule
 from farmcore.core.seed import ensure_default_farm
+from tests.apps.chat.test_handlers import drafts_of
+from tests.spray_products import add_product
 
 PARIS = ZoneInfo("Europe/Paris")
 NOW_LOCAL = datetime(2024, 4, 10, 6, 0, tzinfo=PARIS)
@@ -48,7 +52,8 @@ def seed_farm(session, settings, *, bound: bool = True) -> dict[str, int]:
         Parcel(farm_id=farm.id, alias=a, name=n, area_ha=Decimal("1"), geom=SQUARE)
         for a, n in (("P1", "Le Plateau"), ("P5", "Les Granges"))
     ]
-    copper = Product(
+    copper = add_product(
+        session,
         name=COPPER,
         authorisation_no="TEST-1",
         active_substance="copper",
@@ -181,7 +186,7 @@ def handle(coro) -> None:
     asyncio.run(coro)
 
 
-def pending_logs(session) -> list[Log]:
+def pending_logs(session) -> list[Log]:  # every log; a capture is a draft until ✅
     session.expire_all()
     return list(session.query(Log).order_by(Log.id))
 
@@ -194,13 +199,17 @@ def test_text_message_reaches_the_handler_and_the_echo_is_sent_with_buttons(
 
     handle(rt.on_text(text_update("P1 copper 2 kg this morning"), SimpleNamespace(bot=bot)))
 
-    [log] = pending_logs(session)
-    assert (log.status, [p.id for p in log.parcels]) == ("pending", [ids["P1"]])
+    assert pending_logs(session) == []
+    [draft] = drafts_of(session)
+    assert (draft.status, draft.payload["parcel_ids"]) == ("open", [ids["P1"]])
     [msg] = sender.sent
     assert msg.chat_id == CHAT
     assert msg.text.splitlines()[0].endswith("— confirm?")
     assert f"{COPPER}: 2 kg/ha" in msg.text
-    assert msg.buttons == [("✅ Confirm", f"confirm:{log.id}"), ("❌ Cancel", f"cancel:{log.id}")]
+    assert msg.buttons == [
+        ("✅ Confirm", f"confirm:{draft.id}:1"),
+        ("❌ Cancel", f"cancel:{draft.id}:1"),
+    ]
 
 
 def test_voice_note_is_transcribed_from_a_temp_file_that_is_then_deleted(
@@ -218,14 +227,14 @@ def test_voice_note_is_transcribed_from_a_temp_file_that_is_then_deleted(
     assert not path.exists()
     [(_, hints)] = transcriber.calls
     assert {"Le Plateau", "Les Granges", COPPER} <= set(hints)
-    [log] = pending_logs(session)
-    assert log.sources[0].raw_payload["transcript"] == said
+    [draft] = drafts_of(session)
+    assert draft.payload["capture"]["transcript"] == said
     [msg] = sender.sent
     first, *rest = msg.text.splitlines()
     assert said in first  # the transcript comes first
     assert rest[0].endswith("— confirm?")
     assert f"{COPPER}: 2 kg/ha" in msg.text
-    assert msg.buttons[0] == ("✅ Confirm", f"confirm:{log.id}")
+    assert msg.buttons[0] == ("✅ Confirm", f"confirm:{draft.id}:1")
 
 
 def test_voice_temp_file_is_deleted_when_transcription_fails(
@@ -354,8 +363,7 @@ def test_after_start_the_same_chat_is_heard(session_factory, session, settings, 
 
     assert sender.sent[-1].text.splitlines()[0].endswith("— confirm?")
     assert f"{COPPER}: 2 kg/ha" in sender.sent[-1].text
-    [log] = pending_logs(session)
-    assert log.status == "pending"
+    assert [d.status for d in drafts_of(session)] == ["open"]
 
 
 def test_text_before_the_farm_is_seeded_still_says_seed_first(
@@ -552,7 +560,8 @@ def test_voice_confirm_merge_keeps_second_product_in_reply_register_and_checks(
     ids = seed_farm(session, settings)
     p6 = Parcel(farm_id=ids["farm"], alias="P6", name="Peyrot", area_ha=Decimal("1"), geom=SQUARE)
     session.add(p6)
-    sulphur = Product(
+    sulphur = add_product(
+        session,
         name="Sulfo Jet 80 WG",
         authorisation_no="TEST-2",
         active_substance="sulphur",
@@ -608,7 +617,10 @@ def test_voice_confirm_merge_keeps_second_product_in_reply_register_and_checks(
         assert "Peyrot" not in reply
         assert len(saved_logs) == 2
         saved = next(log for log in saved_logs if log.id != target_id)
-        assert [(q.product.active_substance, q.value) for q in saved.quantities] == [
+        assert [
+            (session.get(CropProtectionItem, q.catalog_item_id).active_substance, q.entered_value)
+            for q in saved.typed_quantities
+        ] == [
             ("sulphur", Decimal("5")),
         ]
     else:
@@ -616,13 +628,16 @@ def test_voice_confirm_merge_keeps_second_product_in_reply_register_and_checks(
         assert "copper + sulphur" in reply
         [saved] = saved_logs
         assert saved.id == target_id
-        assert sorted((q.product.active_substance, q.value) for q in saved.quantities) == [
+        assert sorted(
+            (session.get(CropProtectionItem, q.catalog_item_id).active_substance, q.entered_value)
+            for q in saved.typed_quantities
+        ) == [
             ("copper", Decimal("2")),
             ("sulphur", Decimal("5")),
         ]
     farm = session.get(Farm, ids["farm"])
     repo = ScopedRepository(session, farm.id, ensure_owner_grant(session, farm), "owner", "test")
-    rows = register.register_rows(repo, NOW_LOCAL, checks=True)
+    rows = register.register_rows(repo, NOW_LOCAL, checks=True, tz="Europe/Paris")
     assert {row["product_name"] for row in rows} == {COPPER, sulphur.name}
     if target_covers_p6:
         assert sorted((row["parcel_alias"], row["active_substance"]) for row in rows) == (
@@ -635,3 +650,24 @@ def test_voice_confirm_merge_keeps_second_product_in_reply_register_and_checks(
     else:
         assert all(row["log_id"] == target_id for row in rows)
     assert any("sulphur" in str(check).lower() for row in rows for check in row["checks"])
+
+
+def test_a_bot_started_with_chat_on_ignores_messages_once_chat_is_switched_off(
+    session_factory, session, settings, sender, bot
+):
+    """Switching Telegram off on /apps reaches the running bot: no extractor call (no farm text
+    leaves), no draft and no record, from a message, a voice note or a confirm button."""
+    seed_farm(session, settings)
+    session.merge(AppModule(name="chat", version="0", state="uninstalled"))
+    session.commit()
+    extractor = FakeExtractor(draft())
+    transcriber = RecordingTranscriber(Transcript(text="P1 copper 2 kg", language="en", seconds=1))
+    rt = runtime(session_factory, settings, sender, transcriber=transcriber, extractor=extractor)
+
+    handle(rt.on_text(text_update("P1 copper 2 kg this morning"), SimpleNamespace(bot=bot)))
+    handle(rt.on_voice(voice_update(), SimpleNamespace(bot=bot)))
+    handle(rt.on_callback(callback_update("confirm:1:1"), SimpleNamespace(bot=bot)))
+
+    assert extractor.requests == [] and transcriber.saw_bytes == []
+    assert drafts_of(session) == [] and pending_logs(session) == []
+    assert {m.text for m in sender.sent} == {bot_module.REPLY_CHAT_OFF}

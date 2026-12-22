@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from farmcore.apps.advisor.advice import Advice
 from farmcore.apps.inventory.models import InventoryStock
 from farmcore.apps.operations.seed import ensure_products
 from farmcore.apps.review.models import ParameterVersion
-from farmcore.core.models.canonical import Advice, Farm
+from farmcore.core.models.canonical import Farm
 from farmcore.core.models.identity import FarmMembership
 from farmcore.main import create_app
 from tests.apps.share.conftest import make_parcel
@@ -26,7 +27,7 @@ def test_assigned_members_review_with_csrf_but_operation_authority_stays_owner(
     with committed_session_factory.begin() as session:
         product = next(iter(ensure_products(session).values()))
         stock = InventoryStock(
-            farm_id=farm_id, product_id=product.id, season=2024, purchased=20, unit="kg"
+            farm_id=farm_id, catalog_item_id=product.id, season=2024, purchased=20, unit="kg"
         )
         session.add(stock)
         session.flush()
@@ -126,8 +127,9 @@ def test_assigned_members_review_with_csrf_but_operation_authority_stays_owner(
 
 
 def test_demo_and_anonymous_cannot_read_review_or_exact_private_evidence(client, session, settings):
+    from farmcore.apps.advisor.advice import Advice
     from farmcore.core.access import ensure_owner_grant
-    from farmcore.core.models.canonical import Advice, Farm
+    from farmcore.core.models.canonical import Farm
     from tests.apps.share.conftest import make_parcel
 
     farm = Farm(name="Private reviewed farm", props={"region": "FRI12"})

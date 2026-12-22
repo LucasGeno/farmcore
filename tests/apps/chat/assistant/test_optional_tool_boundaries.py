@@ -7,9 +7,10 @@ collaborators are patched: the next real question must succeed with the same dat
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import Integer, cast, literal, select
 
 from farmcore.apps.advisor import tools as advisor_tools
+from farmcore.apps.advisor.advice import Advice
 from farmcore.apps.chat.dto import Incoming
 from farmcore.apps.chat.handlers import ChatDeps, on_message
 from farmcore.apps.fields import tools as fields_tools
@@ -17,8 +18,8 @@ from farmcore.apps.operations import tools as operation_tools
 from farmcore.apps.stations import tools as station_tools
 from farmcore.core import logs, registry
 from farmcore.core.manifest import Manifest
-from farmcore.core.models.canonical import AccessLog, Advice, Parcel
-from farmcore.core.tools import ToolSpec
+from farmcore.core.models.canonical import AccessLog, Parcel
+from farmcore.core.tools import ToolSpec, object_schema
 from tests.apps.advisor.review_fixtures import complete_station
 from tests.apps.chat.assistant.toolkit import CHAT, ctx_at, write_counts
 from tests.apps.chat.test_handlers import NOW_LOCAL, seed_farm
@@ -41,7 +42,7 @@ def observed(session, synthetic):
 def failing_extension(ctx):
     """A third-party tool with a database error, reached through its declared dotted path."""
     ctx.repo.execute(
-        text("SELECT CAST('invalid synthetic integer' AS integer)"),
+        select(cast(literal("invalid synthetic integer"), Integer)),
         scope="fields:read",
         resource="parcel",
     )
@@ -58,10 +59,11 @@ def test_extension_failure_rolls_back_its_savepoint_and_the_next_question_works(
             ToolSpec(
                 name="synthetic_failure",
                 description="Test extension failure",
-                params={},
+                params=object_schema(),
                 func=f"{__name__}:failing_extension",
                 scope="fields:read",
                 keywords=("extension failure",),
+                effect="read",
             ),
         ),
     )
@@ -198,7 +200,8 @@ def test_french_evaluated_no_action_needs_no_invented_second_line(session, setti
 
     result = advisor_tools.parcel_status(ctx_at(session, settings, NOW, lang="fr"), parcel="P1")
 
-    assert result.text == "P1 Le Plateau : rien à faire."
+    # The trust line is the stored result's validation level, not an invented detail.
+    assert result.text == "P1 Le Plateau : rien à faire.\nFiabilité : modèle non validé."
     assert result.facts["decision"] == "none"
     assert result.facts["headline"] == "Synthetic evaluated calm parcel"
     assert result.facts["next_window"] is None

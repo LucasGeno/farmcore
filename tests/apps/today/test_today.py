@@ -17,10 +17,11 @@ from farmcore.apps.today.manifest import MANIFEST as TODAY
 from farmcore.core import jobs
 from farmcore.core.access import FARM_COOKIE
 from farmcore.core.manifest import Manifest, Widget
-from farmcore.core.models.canonical import AccessLog, Asset, Observation, Parcel
+from farmcore.core.models.canonical import AccessLog, Asset, Parcel
 from farmcore.main import create_app
 from tests.apps.advisor import scenes
 from tests.apps.advisor.scenes import confirm_spray, local
+from tests.apps.stations.synth import observe
 
 manifests, seeded, step = scenes.manifests, scenes.seeded, scenes.step
 
@@ -184,9 +185,7 @@ def test_stations_today_reads_the_station_only(client, session, seeded, step) ->
     regional = Asset(farm_id=station.farm_id, kind="regional", name="Organiser region")
     session.add(regional)
     session.flush()
-    session.add(
-        Observation(asset_id=regional.id, ts=local("2024-04-10 05:00"), variable="t_c", value=99.0)
-    )
+    observe(session, regional, [(local("2024-04-10 05:00"), "t_c", 99.0)])
     session.commit()
     after = client.get("/stations/today").text
     assert after == before
@@ -324,7 +323,7 @@ def test_field_home_is_a_daily_brief_with_reachable_secondary_widgets(client):
     ):
         detail = re.search(
             r"<details\b[^>]*data-home-secondary[^>]*>(.*?)</details>",
-            field[field.index(f">{label}</summary>") - 200 :],
+            field[field.rindex("<details", 0, field.index(f">{label}</span>")) :],
             re.S,
         )
         assert detail is not None
@@ -352,3 +351,24 @@ def test_field_secondary_full_width_disclosures_do_not_leave_recent_activity_hal
     client.cookies.set("expert", "1")
     expert = client.get("/today/").text
     assert 'data-span="half"' in _slot(expert, "/fields/today?desktop=1")
+
+
+def _summary(page: str, label: str) -> str:
+    """The `<summary>` element that contains `label`."""
+    for match in re.finditer(r"<summary\b[^>]*>(.*?)</summary>", page, re.S):
+        if label in match.group(1):
+            return match.group(0)
+    raise AssertionError(f"no summary containing {label!r}")
+
+
+def test_home_disclosures_share_the_chevron_pattern(client):
+    field = client.get("/today/").text
+    for label in ("Farm map", "Spray windows"):
+        summary = _summary(field, label)
+        assert "list-none" in summary
+        assert "group-open:rotate-180" in summary  # the app's chevron, not the native marker
+    for details in re.findall(r"<details\b[^>]*data-home-secondary[^>]*>", field):
+        assert "group" in re.search(r'class="([^"]*)"', details).group(1).split()
+    client.cookies.set("expert", "1")
+    summary = _summary(client.get("/today/").text, "Data sources")
+    assert "list-none" in summary and "group-open:rotate-180" in summary

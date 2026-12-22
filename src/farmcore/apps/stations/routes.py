@@ -1,4 +1,5 @@
-"""Stations pages: `/stations/` (stations + connector health), `/stations/{id}` (hourly chart).
+"""Stations pages: `/stations/` (stations, connector health and every weather source's
+attribution, from its receipts), `/stations/{id}` (hourly chart).
 
 The chart spans clock now - 72 h .. now + 72 h on a full hourly grid (missing values are
 gaps, never 0); in replay the hours after now are observed weather shown as the forecast.
@@ -17,7 +18,8 @@ from farmcore.apps.stations import conditions, service
 from farmcore.apps.stations.connector import REPLAY_HORIZON, VARIABLES
 from farmcore.core.access import Repo, ScopedRepository
 from farmcore.core.clock import ReplayClock, get_clock
-from farmcore.core.models.canonical import Asset, Observation
+from farmcore.core.models.canonical import Asset
+from farmcore.core.weather import attribution
 from farmcore.web import LOCAL_FORMAT, render
 
 router = APIRouter()
@@ -37,15 +39,7 @@ def _span(delta: timedelta) -> str:
 
 def _newest_at_or_before(repo: ScopedRepository, station: Asset, now: datetime) -> datetime | None:
     """The newest stored reading hour of `station` at or before `now`, or None."""
-    rows = repo.list(
-        Observation,
-        Observation.asset_id == station.id,
-        Observation.ts <= now,
-        scope=service.SCOPE,
-        order_by=Observation.ts.desc(),
-        limit=1,
-    )
-    return rows[0].ts if rows else None
+    return service.latest_reading(repo, station.id, now, as_of=now)
 
 
 def _health(repo: ScopedRepository, station: Asset, now: datetime) -> dict[str, Any]:
@@ -101,6 +95,7 @@ def station_list(request: Request, repo: Repo) -> HTMLResponse:
         request,
         "stations/list.html",
         stations=[{"station": s, "health": _health(repo, s, now)} for s in stations],
+        sources=attribution.sources(repo),
     )
 
 
@@ -120,7 +115,9 @@ def station_page(station_id: int, request: Request, repo: Repo) -> HTMLResponse:
             archive=station.props["archive"],
             archive_url=station.props.get("archive_page"),
         )
-    rows = service.load_hourly(repo, station.id, now - CHART_PAST - HOUR, now + REPLAY_HORIZON)
+    rows = service.load_hourly(
+        repo, station.id, now - CHART_PAST - HOUR, now + REPLAY_HORIZON, as_of=now
+    )
     replay = isinstance(clock, ReplayClock)
     return render(
         request,
