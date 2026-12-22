@@ -719,7 +719,8 @@ staging database. Restores and migrations on one server take turns for that step
 they make to the server's list of databases (access rights, creating the staging database,
 the swap's two renames) each wait at most 5 seconds for another's turn to end, less than the
 10 seconds `docker compose stop` gives before `SIGKILL`; one that waits longer stops with
-"the server is busy" and changes nothing. Before the swap restore then says nothing was
+"the server is busy" and changes nothing. Creating the loader role has the same limit when
+another session holds the server's roles locked. Before the swap restore then says nothing was
 restored: run it again. After the swap it says the data is in: run `migrate`. A `migrate`
 that stops this way says to run it again. A migrate queued behind another migrate of the same
 installation is not cut short: it waits for it to finish. Dropping a database or a role (the
