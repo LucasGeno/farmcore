@@ -76,7 +76,6 @@ LOG_ELSEWHERE = (
     "Logging a spray, an irrigation or an observation is for the signed-in farmer, "
     "or send it to the farm's Telegram bot. Here you can ask about your records."
 )
-LOG_OTHER_FARM = "Spray logging here is set up for the main demo farm only."
 CANCEL_WORDS = {"/cancel", "cancel", "start over"}
 # An irrigation amount without a verb ("P5 20 mm") is still a capture; a bare "P1" is not.
 IRRIGATION_NOTE = re.compile(

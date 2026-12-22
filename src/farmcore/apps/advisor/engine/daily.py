@@ -411,11 +411,6 @@ def _split_config(config: AdvisorConfig) -> AdvisorConfig:
     return config.model_copy(update={"incub_humid_rh_hourly": config.daily.incub_daily_rh_split})
 
 
-def goidanich_daily_rate(tmean_c: float, rh_pct: float, config: AdvisorConfig) -> float:
-    """Table rate (%/day) at a daily mean T and RH, humid column at RH ≥ the daily split."""
-    return incubation.daily_rate(tmean_c, rh_pct, _split_config(config))
-
-
 def _incubation(
     s: DailySeries, past: Sequence[DailyObs], events: Sequence[datetime], now: datetime
 ) -> RuleResult:

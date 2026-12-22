@@ -111,7 +111,6 @@ TOOLS = (
         scope=DRAFTS_SCOPE,
     ),
 )
-RECENT_FACTS = frozenset({"season", "parcels", "sprays", "date", "products"})
 RECENT_SHOWN = 2  # Telegram replies keep three lines
 
 

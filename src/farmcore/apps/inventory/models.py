@@ -32,8 +32,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farmcore.core.models.base import Base
 
-STOCK_UNITS = ("kg", "l")
-
 
 class InventoryStock(Base):
     __tablename__ = "inventory_stock"
