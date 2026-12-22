@@ -906,8 +906,16 @@ def test_two_state_roots_racing_for_one_slug_end_with_one_owner_and_the_loser_re
     )
     (shim / "docker").chmod(0o755)
     env = {**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+    racers = []
     try:
-        racers = [one.start("apply", slug, env), two.start("apply", slug, env)]
+        racers.append(one.start("apply", slug, env))
+        # The second starts once the first is at the gate: each preflight binds the declared port
+        # for a moment, and two at once would have one refuse there and the other wait for ever.
+        deadline = time.monotonic() + 60
+        while not list(gate.iterdir()):
+            assert time.monotonic() < deadline and racers[0].poll() is None
+            time.sleep(0.05)
+        racers.append(two.start("apply", slug, env))
         outcomes = [racer.communicate(timeout=120) for racer in racers]
         codes = sorted(racer.returncode for racer in racers)
         assert codes == [1, 3], outcomes
@@ -920,6 +928,8 @@ def test_two_state_roots_racing_for_one_slug_end_with_one_owner_and_the_loser_re
         networks = docker("network", "ls", "-q", "--filter", f"name=farmcore-fleet-{slug}_default")
         assert len(networks.stdout.split()) == 1
     finally:
+        for racer in racers:
+            racer.kill()
         one.remove_everything_this_run_made()
 
 
