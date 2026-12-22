@@ -82,6 +82,10 @@ RESERVED_RECORD_TYPE_KEYS = frozenset({"overview"})
 # Expert group (collapsed); `admin` = only with the admin token.
 NavGroup = Literal["farmer", "apps", "more", "admin"]
 NAV_GROUPS: tuple[NavGroup, ...] = ("farmer", "apps", "more", "admin")
+# Who may open a nav entry: any viewer, an active farm member (owner or advisor), or the farm
+# owner (or the installation operator). `web.render` drops entries the viewer cannot open.
+NavAccess = Literal["any", "member", "owner"]
+NAV_ACCESS: tuple[NavAccess, ...] = ("any", "member", "owner")
 WidgetSpan = Literal["full", "half"]
 LayerKind = Literal["parcels", "points"]
 
@@ -115,10 +119,13 @@ class NavItem:
     group: NavGroup = "more"
     order: int = 100  # inside the group; ties keep load order
     icon: str = ""  # a name from `core/_icons.html`; empty = the generic dot
+    access: NavAccess = "any"  # the lowest viewer who may open this link
 
     def __post_init__(self) -> None:
         if self.group not in NAV_GROUPS:
             raise ValueError(f"nav item {self.label!r}: group must be one of {NAV_GROUPS}")
+        if self.access not in NAV_ACCESS:
+            raise ValueError(f"nav item {self.label!r}: access must be one of {NAV_ACCESS}")
 
 
 @dataclass(frozen=True)
@@ -528,6 +535,7 @@ class Manifest:
     nav_group: NavGroup = "more"  # where `nav` renders
     nav_order: int = 100  # order inside the group
     nav_icon: str = ""  # icon name for `nav`
+    nav_access: NavAccess = "any"  # who may open `nav`: any viewer, a member, or the owner
     extra_nav: tuple[NavItem, ...] = ()  # more entries, e.g. operations: Diary + Register
     widgets: tuple[Widget, ...] = ()  # Today widgets
     map_layers: tuple[MapLayer, ...] = ()  # data layers on the farm map
@@ -576,6 +584,8 @@ class Manifest:
             raise ValueError(f"app {self.name!r}: duplicate parcel view key")
         if self.nav_group not in NAV_GROUPS:
             raise ValueError(f"app {self.name!r}: nav_group must be one of {NAV_GROUPS}")
+        if self.nav_access not in NAV_ACCESS:
+            raise ValueError(f"app {self.name!r}: nav_access must be one of {NAV_ACCESS}")
         if self.name != CORE_NAME:
             if self.nav_group == "farmer":
                 raise ValueError(

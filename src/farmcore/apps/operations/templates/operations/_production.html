@@ -40,8 +40,15 @@
   <section data-production="copper" aria-labelledby="production-copper">
     <h3 id="production-copper" class="text-[13px] font-semibold uppercase tracking-wider text-muted">Copper this season ({{ p.season }})</h3>
     <p class="mt-1 text-[13px] leading-snug text-muted">EU limit {{ cu_limit }} (<a href="{{ cu_url }}" class="underline" rel="noopener">{{ cu_source }}</a>; <a href="{{ cu_approval_url }}" class="underline" rel="noopener">{{ cu_approval }}</a>). From logged sprays: dose × the product's copper content. Earlier seasons are not in these records.</p>
+    {% if p.copper %}
     <ul class="mt-1 divide-y divide-line text-[15px]">
       {% for r in p.copper %}<li class="flex items-baseline justify-between gap-3 py-2"><span class="min-w-0 flex-1 [overflow-wrap:anywhere]"><span class="font-semibold">{{ r.alias }}</span> {{ r.name }}</span><span class="shrink-0 tabular-nums">{{ r.copper.text if r.copper else "no copper claim" }}</span></li>{% endfor %}
     </ul>
+    {% if p.no_copper %}
+    <p class="mt-1 text-[13px] leading-snug text-muted">Other parcels: no copper recorded.</p>
+    {% endif %}
+    {% else %}
+    <p class="mt-1 text-[15px] text-muted">No copper recorded this season.</p>
+    {% endif %}
   </section>
 </div>

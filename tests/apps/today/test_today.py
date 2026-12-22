@@ -323,7 +323,7 @@ def test_field_home_is_a_daily_brief_with_reachable_secondary_widgets(client):
     ):
         detail = re.search(
             r"<details\b[^>]*data-home-secondary[^>]*>(.*?)</details>",
-            field[field.index(f">{label}</summary>") - 200 :],
+            field[field.rindex("<details", 0, field.index(f">{label}</span>")) :],
             re.S,
         )
         assert detail is not None
@@ -351,3 +351,24 @@ def test_field_secondary_full_width_disclosures_do_not_leave_recent_activity_hal
     client.cookies.set("expert", "1")
     expert = client.get("/today/").text
     assert 'data-span="half"' in _slot(expert, "/fields/today?desktop=1")
+
+
+def _summary(page: str, label: str) -> str:
+    """The `<summary>` element that contains `label`."""
+    for match in re.finditer(r"<summary\b[^>]*>(.*?)</summary>", page, re.S):
+        if label in match.group(1):
+            return match.group(0)
+    raise AssertionError(f"no summary containing {label!r}")
+
+
+def test_home_disclosures_share_the_chevron_pattern(client):
+    field = client.get("/today/").text
+    for label in ("Farm map", "Spray windows"):
+        summary = _summary(field, label)
+        assert "list-none" in summary
+        assert "group-open:rotate-180" in summary  # the app's chevron, not the native marker
+    for details in re.findall(r"<details\b[^>]*data-home-secondary[^>]*>", field):
+        assert "group" in re.search(r'class="([^"]*)"', details).group(1).split()
+    client.cookies.set("expert", "1")
+    summary = _summary(client.get("/today/").text, "Data sources")
+    assert "list-none" in summary and "group-open:rotate-180" in summary

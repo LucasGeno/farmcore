@@ -14,17 +14,22 @@
     {#- The slot wrapper carries the span; only its inner body is swapped (innerHTML), so the
         named error and Retry survive a failure (E1). -#}
     {% set secondary = not expert and w.url in ('/fields/today?desktop=1', '/forecast/today') %}
+    {% set in_disclosure = secondary or w.url == '/data-sources/today' %}
     {% if secondary %}
-    <details data-home-secondary class="rounded-xl border border-line bg-surface p-4 lg:col-span-2">
-      <summary class="min-h-[44px] cursor-pointer font-semibold">{{ 'Farm map' if w.url == '/fields/today?desktop=1' else 'Spray windows' }}</summary>
+    <details data-home-secondary class="group rounded-xl border border-line bg-surface px-4 py-1 lg:col-span-2">
+      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+        <span>{{ 'Farm map' if w.url == '/fields/today?desktop=1' else 'Spray windows' }}</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+      </summary>
     {% elif w.url == '/data-sources/today' %}
-    <details class="rounded-xl border border-line bg-surface p-4 lg:col-span-2">
-      <summary class="min-h-[44px] cursor-pointer font-semibold">Data sources</summary>
+    <details class="group rounded-xl border border-line bg-surface px-4 py-1 lg:col-span-2">
+      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between font-semibold">
+        <span>Data sources</span>{{ icon("chevron-down", "h-4 w-4 text-muted transition-transform motion-reduce:transition-none group-open:rotate-180") }}
+      </summary>
     {% endif %}
     {{ fragment_slot("today-" ~ loop.index, w.label, farm_url(w.url),
-                     wrapper_class=("lg:col-span-2 " if w.span == "full" else "") ~ "[&:has([data-home-empty])]:hidden",
+                     wrapper_class=("lg:col-span-2 " if w.span == "full" else "") ~ "[&:has([data-home-empty])]:hidden" ~ (" pb-4" if in_disclosure else ""),
                      data={"span": w.span}) }}
-    {% if secondary or w.url == '/data-sources/today' %}</details>{% endif %}
+    {% if in_disclosure %}</details>{% endif %}
     {% endfor %}
   </div>
 </div>

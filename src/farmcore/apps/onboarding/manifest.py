@@ -37,10 +37,13 @@ MANIFEST = Manifest(
     nav_group="more",
     nav_order=10,
     nav_icon="map",
+    # Setting up a farm is the owner's job: a visitor or member gets a redirect, a 403 or a
+    # read-only page, so these links show to the owner (and the admin) only.
+    nav_access="owner",
     extra_nav=(
-        NavItem("Import parcels", "/onboarding/import", "more", 11, "map"),
-        NavItem("Crops", "/onboarding/crops", "more", 12, "leaf"),
-        NavItem("App bundles", "/onboarding/bundles", "more", 13, "apps"),
+        NavItem("Import parcels", "/onboarding/import", "more", 11, "map", access="owner"),
+        NavItem("Crops", "/onboarding/crops", "more", 12, "leaf", access="owner"),
+        NavItem("App bundles", "/onboarding/bundles", "more", 13, "apps", access="owner"),
     ),
     icon="map",
     color="brand",
