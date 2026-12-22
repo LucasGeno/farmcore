@@ -18,7 +18,7 @@ dependencies = [
     "jinja2",
     "python-multipart",
     "httpx",
-    "python-telegram-bot>=21,<23",
+    "python-telegram-bot>=22.8,<23",
     "faster-whisper",
     "typer",
     "google-auth[requests]>=2.62.0",
