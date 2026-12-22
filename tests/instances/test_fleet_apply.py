@@ -25,10 +25,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.instances.conftest import REPO, docker_available, free_port, postgis_image
-from tests.instances.support import FARMCORE
+from tests.instances.support import FARMCORE, HEAD
 
+# What one applied installation runs of the stock Compose file; the rest needs a profile.
+APPLIED_SERVICES = {"db", "migrate", "app", "worker", "backup"}
 LIMITS = {
     "app_memory_mib": 768,
     "app_cpu_millis": 1500,
@@ -147,7 +150,7 @@ class Fleet:
                 "network", "ls", "-q", "--filter", f"name={project}_default"
             ).stdout.split():
                 docker("network", "rm", network, check=False)
-            for volume in ("pgdata", "whisper-cache", "backups"):
+            for volume in ("pgdata", "whisper-cache", "backups", "openmeteo-data"):
                 docker("volume", "rm", f"{project}_{volume}", check=False)
 
 
@@ -340,7 +343,7 @@ POLLUTED = {
     "ADMIN_TOKEN": "polluted-admin-token-polluted-admin-token",
     "FARMCORE_BIND": "0.0.0.0",
     "FARMCORE_IMAGE": "polluted/image:latest",
-    "COMPOSE_PROFILES": "telegram",
+    "COMPOSE_PROFILES": "telegram,openmeteo",
     "COMPOSE_PROJECT_NAME": "polluted",
     "COMPOSE_FILE": "/nonexistent/polluted.yml",
     "TELEGRAM_BOT_TOKEN": "123456:polluted",
@@ -348,6 +351,11 @@ POLLUTED = {
     "EXTRACTOR": "vertex",
     "VERTEX_PROJECT": "polluted",
     "WHISPER_MODEL": "polluted",
+    "OPEN_METEO_BASE_URL": "https://polluted.example.test",
+    "OPEN_METEO_API_KEY": "polluted",
+    "VARDA_CLIENT_ID": "polluted",
+    "VARDA_CLIENT_SECRET": "polluted",
+    "MCP_HTTP_ENABLED": "true",
     "DEMO_MODE": "true",
     "CLOCK_MODE": "live",
 }
@@ -386,7 +394,7 @@ def inspect(item: str, template: str) -> object:
     return json.loads(docker("inspect", "-f", "{{json " + template + "}}", item).stdout)
 
 
-def reaches(slug: str, host: str) -> bool:
+def reaches(slug: str, host: str, service: str = "app") -> bool:
     probe = (
         "import socket, sys\n"
         "s = socket.socket(); s.settimeout(1)\n"
@@ -396,7 +404,7 @@ def reaches(slug: str, host: str) -> bool:
         "    sys.exit(7)\n"
     )
     result = subprocess.run(
-        ["docker", "exec", container(slug, "app"), "python", "-c", probe], capture_output=True
+        ["docker", "exec", container(slug, service), "python", "-c", probe], capture_output=True
     )
     assert result.returncode in (0, 7), result.stderr
     return result.returncode == 0
@@ -542,7 +550,7 @@ def test_apply_starts_a_declared_installation_and_reports_it_ready(fleet, alpha)
     assert result.returncode == 0, result.stderr
     report = receipt(result)
     assert report["state"] == "ready"
-    assert report["release"] == "0.1.0" and report["alembic_heads"] == ["review_0001"]
+    assert report["release"] == "0.1.0" and report["alembic_heads"] == [HEAD]
     assert report["effects"] == "paused"
     assert report["installation_id"]
 
@@ -618,7 +626,7 @@ def test_a_polluted_shell_reaches_no_installation_and_every_connector_stays_off(
     assert {
         inspect(item, '(index .Config.Labels "com.docker.compose.service")')
         for item in containers(beta)
-    } == {"db", "migrate", "app", "backup"}
+    } == APPLIED_SERVICES
     environment = dict(
         line.split("=", 1) for line in in_app(beta, "env").splitlines() if "=" in line
     )
@@ -627,8 +635,13 @@ def test_a_polluted_shell_reaches_no_installation_and_every_connector_stays_off(
         "TELEGRAM_ALLOWED_USER_IDS",
         "VERTEX_PROJECT",
         "WHISPER_MODEL",
+        "OPEN_METEO_BASE_URL",
+        "OPEN_METEO_API_KEY",
+        "VARDA_CLIENT_ID",
+        "VARDA_CLIENT_SECRET",
     ):
         assert environment[name] == "", name
+    assert environment["MCP_HTTP_ENABLED"] == "false"
     assert environment["EXTRACTOR"] == "regex"
     assert environment["DEMO_MODE"] == "false"
     assert environment["CLOCK_MODE"] == "replay"
@@ -648,8 +661,8 @@ def test_containers_enforce_the_declared_limits(fleet, alpha):
     assert cgroup(app, "cpu.max") == "150000 100000"
     assert cgroup(db, "memory.max") == str(512 * 1024 * 1024)
     assert cgroup(db, "cpu.max") == "70000 100000"
-    # Backup and migrate run the release too: bounded by the app's declaration.
-    for service in ("backup", "migrate"):
+    # These run the release too: each is bounded by the app's declaration.
+    for service in ("worker", "backup", "migrate"):
         item = container(alpha, service)
         assert inspect(item, ".HostConfig.Memory") == 768 * 1024 * 1024
         assert inspect(item, ".HostConfig.NanoCpus") == 1_500_000_000
@@ -688,6 +701,24 @@ def _foreign_named_container(project: str, image: str) -> tuple[str, str]:
     return "container", name
 
 
+def _foreign_worker_container(project: str, image: str) -> tuple[str, str]:
+    name = f"{project}-worker-1"
+    docker("create", "--name", name, image)
+    return "container", name
+
+
+def _foreign_openmeteo_container(project: str, image: str) -> tuple[str, str]:
+    name = f"{project}-openmeteo-1"
+    docker("create", "--name", name, image)
+    return "container", name
+
+
+def _foreign_openmeteo_volume(project: str, image: str) -> tuple[str, str]:
+    name = f"{project}_openmeteo-data"
+    docker("volume", "create", name)
+    return "volume", name
+
+
 def remove_foreign(kind: str, name: str) -> None:
     command = {"volume": ("volume", "rm"), "network": ("network", "rm")}.get(kind, ("rm", "-f"))
     docker(*command, name, check=False)  # the fleet's own teardown may have taken it by name
@@ -706,6 +737,9 @@ def untouched_snapshot(kind: str, name: str) -> str:
         _foreign_network,
         _foreign_labelled_container,
         _foreign_named_container,
+        _foreign_worker_container,
+        _foreign_openmeteo_container,
+        _foreign_openmeteo_volume,
     ],
 )
 def test_a_foreign_resource_of_the_project_stops_apply_before_any_change(plant, pinned, own_fleet):
@@ -939,7 +973,7 @@ def test_a_repeated_apply_keeps_credentials_identity_data_and_an_operators_effec
     assert record_of(fleet, alpha)["owner_id"] == owner
     assert "Kept across apply" in in_app(alpha, "farmcore", "farms", "list")
     assert (container(alpha, "app"), container(alpha, "db")) == (app, db)  # not even recreated
-    assert len(containers(alpha)) == 4
+    assert len(containers(alpha)) == len(APPLIED_SERVICES)
 
 
 @pytest.mark.slow
@@ -995,10 +1029,10 @@ GOOD_HEALTH = {
     "db": "ok",
     "installation_id": "saved-id",
     "release": "0.1.0",
-    "alembic_heads": ["review_0001"],
+    "alembic_heads": [HEAD],
     "state": "ok",
 }
-SAVED = {"installation_id": "saved-id", "release": "0.1.0", "heads": ["review_0001"]}
+SAVED = {"installation_id": "saved-id", "release": "0.1.0", "heads": [HEAD]}
 
 
 @pytest.mark.parametrize(
@@ -1053,13 +1087,13 @@ def derived_image(pinned_app: str, name: str, directory: Path, dockerfile: str) 
     return pinned
 
 
-FORGED_SERVER = """
+FORGED_SERVER = f"""
 import http.server, json
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"db": "ok", "installation_id": "forged", "release": "0.1.0",
-                           "alembic_heads": ["review_0001"], "state": "ok"}).encode()
+        body = json.dumps({{"db": "ok", "installation_id": "forged", "release": "0.1.0",
+                           "alembic_heads": ["{HEAD}"], "state": "ok"}}).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
@@ -1112,7 +1146,7 @@ def test_stopping_a_leaves_b_healthy_and_a_retry_brings_a_back_with_the_same_ide
     assert receipt(back)["installation_id"] == identity
 
 
-def hand_run_compose(fleet: Fleet, slug: str, **shell: str) -> None:
+def hand_run_compose(fleet: Fleet, slug: str, service: str = "app", **shell: str) -> None:
     """The stock Compose run by hand with a shell override, outside any apply."""
     paths = fleet.state / "installations" / slug
     subprocess.run(
@@ -1121,53 +1155,64 @@ def hand_run_compose(fleet: Fleet, slug: str, **shell: str) -> None:
             "-f", str(REPO / "docker-compose.yml"), "--project-directory", str(paths),
             "--env-file", str(paths / "compose.env"),
             "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120",
-            "--no-deps", "app",
+            "--no-deps", service,
         ],
         env={**os.environ, **shell}, check=True, capture_output=True,
     )  # fmt: skip
 
 
-def _lowered_limit(fleet, slug, other_slug, pinned, tmp_path):
-    app = container(slug, "app")
-    expected = inspect(app, ".HostConfig.Memory")
-    docker("update", "--memory", "600m", "--memory-swap", "600m", app)
-
-    def restore() -> None:
-        docker("update", "--memory", str(expected), "--memory-swap", str(expected), app)
-
-    return restore, lambda: inspect(app, ".HostConfig.Memory") == 600 * 1024 * 1024
-
-
-def _connected_to_another_network(fleet, slug, other_slug, pinned, tmp_path):
-    app = container(slug, "app")
-    network = f"farmcore-fleet-{other_slug}_default"
-    docker("network", "connect", network, app)
-    # The harm this is about: A's app now reaches B's database.
-    assert reaches(slug, f"farmcore-fleet-{other_slug}-db-1")
-
-    def restore() -> None:
-        docker("network", "disconnect", network, app)
-
-    return restore, lambda: network in inspect(app, ".NetworkSettings.Networks")
-
-
-def _replaced_by_hand(**shell):
-    def make(fleet, slug, app):
-        hand_run_compose(fleet, slug, **shell)
-        replaced = container(slug, "app")
-        assert replaced != app
+def _lowered_limit(service):
+    def make(fleet, slug, other_slug, pinned, tmp_path):
+        item = container(slug, service)
+        expected = inspect(item, ".HostConfig.Memory")
+        docker("update", "--memory", "600m", "--memory-swap", "600m", item)
 
         def restore() -> None:
-            docker("rm", "-f", replaced)
+            docker("update", "--memory", str(expected), "--memory-swap", str(expected), item)
 
-        return restore, lambda: container(slug, "app") == replaced
+        return restore, lambda: inspect(item, ".HostConfig.Memory") == 600 * 1024 * 1024
 
     return make
 
 
-def _other_image(fleet, slug, other_slug, pinned, tmp_path):
-    other = derived_image(pinned[0], "relabelled", tmp_path / "other", "LABEL relabelled=yes\n")
-    return _replaced_by_hand(FARMCORE_IMAGE=other)(fleet, slug, container(slug, "app"))
+def _connected_to_another_network(service):
+    def make(fleet, slug, other_slug, pinned, tmp_path):
+        item = container(slug, service)
+        network = f"farmcore-fleet-{other_slug}_default"
+        docker("network", "connect", network, item)
+        # The harm this is about: A's release now reaches B's database.
+        assert reaches(slug, f"farmcore-fleet-{other_slug}-db-1", service)
+
+        def restore() -> None:
+            docker("network", "disconnect", network, item)
+
+        return restore, lambda: network in inspect(item, ".NetworkSettings.Networks")
+
+    return make
+
+
+def _replaced_by_hand(service="app", **shell):
+    def make(fleet, slug, item):
+        hand_run_compose(fleet, slug, service, **shell)
+        replaced = container(slug, service)
+        assert replaced != item
+
+        def restore() -> None:
+            docker("rm", "-f", replaced)
+
+        return restore, lambda: container(slug, service) == replaced
+
+    return make
+
+
+def _other_image(service):
+    def make(fleet, slug, other_slug, pinned, tmp_path):
+        dockerfile = f"LABEL relabelled={service}\n"
+        other = derived_image(pinned[0], f"relabelled-{service}", tmp_path / "other", dockerfile)
+        replace = _replaced_by_hand(service, FARMCORE_IMAGE=other)
+        return replace(fleet, slug, container(slug, service))
+
+    return make
 
 
 def _widened_binding(fleet, slug, other_slug, pinned, tmp_path):
@@ -1178,10 +1223,21 @@ def _widened_binding(fleet, slug, other_slug, pinned, tmp_path):
 @pytest.mark.parametrize(
     ("change", "says"),
     [
-        (_lowered_limit, "limits"),
-        (_connected_to_another_network, "network"),
-        (_other_image, "image"),
-        (_widened_binding, "binding"),
+        pytest.param(_lowered_limit("app"), "app does not have its declared limits", id="limit"),
+        pytest.param(
+            _lowered_limit("worker"), "worker does not have its declared limits", id="worker-limit"
+        ),
+        pytest.param(
+            _connected_to_another_network("app"), "app is attached to another network", id="network"
+        ),
+        pytest.param(
+            _connected_to_another_network("worker"),
+            "worker is attached to another network",
+            id="worker-network",
+        ),
+        pytest.param(_other_image("app"), "app runs another image", id="image"),
+        pytest.param(_other_image("worker"), "worker runs another image", id="worker-image"),
+        pytest.param(_widened_binding, "app does not publish exactly", id="binding"),
     ],
 )
 def test_runtime_drift_is_not_ready_and_apply_refuses_it_without_repair(
@@ -1202,6 +1258,113 @@ def test_runtime_drift_is_not_ready_and_apply_refuses_it_without_repair(
     back = fleet.cli("apply", alpha)
     assert back.returncode == 0, back.stdout + back.stderr
     assert fleet.cli("status", alpha).returncode == 0
+
+
+@pytest.mark.slow
+def test_a_stopped_worker_is_not_ready_and_a_retry_starts_it_again(fleet, alpha):
+    """/health still answers ok: the web app does not know that nothing runs its live tasks."""
+    worker = container(alpha, "worker")
+    docker("stop", worker)
+    stopped = fleet.cli("status", alpha)
+    assert stopped.returncode == 3, stopped.stdout + stopped.stderr
+    assert receipt(stopped)["problems"] == ["worker is not running"]
+    back = fleet.cli("apply", alpha)
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert container(alpha, "worker") == worker and worker in {
+        docker("inspect", "-f", "{{.Id}}", item).stdout.strip()[:12] for item in running(alpha)
+    }
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("service", ["bot", "openmeteo"])
+def test_a_service_behind_a_profile_started_by_hand_is_named_refused_and_left_alone(
+    service, fleet, alpha, pinned
+):
+    """No declaration can ask for one, so the fleet never runs it and never takes it over."""
+    project = f"farmcore-fleet-{alpha}"
+    name = f"{project}-{service}-1"
+    docker(
+        "run", "-d", "--name", name, "--entrypoint", "sleep",
+        "--label", f"{COMPOSE_PROJECT}={project}",
+        "--label", f"com.docker.compose.service={service}", pinned[1], "300",
+    )  # fmt: skip
+    try:
+        status = fleet.cli("status", alpha)
+        assert status.returncode == 3, status.stdout + status.stderr
+        said = " ".join(receipt(status)["problems"])
+        assert f"{service} is an optional service the fleet does not run" in said
+        applied = fleet.cli("apply", alpha, "--readiness-seconds", "1")
+        assert applied.returncode == 1 and "not adopting" in applied.stderr, applied.stderr
+        assert inspect(name, ".State.Status") == "running"
+    finally:
+        docker("rm", "-f", name)
+    assert fleet.cli("status", alpha).returncode == 0
+
+
+# The release under test, but its worker dies a moment after every start.
+WORKER_THAT_DIES = """USER root
+RUN mv /app/.venv/bin/farmcore /app/.venv/bin/farmcore-real \\
+ && printf '#!/bin/sh\\n[ "$1" = worker ] && sleep 1 && exit 1\\nexec farmcore-real "$@"\\n' \\
+      > /app/.venv/bin/farmcore \\
+ && chmod 755 /app/.venv/bin/farmcore
+USER farmcore
+"""
+
+
+@pytest.mark.slow
+def test_a_worker_that_keeps_dying_is_never_ready_even_while_docker_calls_it_running(
+    pinned, own_fleet, tmp_path
+):
+    image = derived_image(pinned[0], "dying-worker", tmp_path / "dying", WORKER_THAT_DIES)
+    slug = own_fleet.declare("q", (image, pinned[1]))
+    result = own_fleet.cli("apply", slug, "--readiness-seconds", "45")
+    assert result.returncode == 3, result.stdout + result.stderr
+    problems = receipt(result)["problems"]
+    assert len(problems) == 1 and problems[0].startswith("worker "), problems
+    # Docker restarts it with growing pauses: ask right after a start, when it says `running`.
+    worker = container(slug, "worker")
+    deadline = time.monotonic() + 120
+    while inspect(worker, ".State.Status") != "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    status = own_fleet.cli("status", slug)
+    assert status.returncode == 3, status.stdout + status.stderr
+
+
+def test_the_fleet_accounts_for_every_service_and_volume_of_the_stock_compose_file():
+    """A service added there and not here would be started without any drift or readiness check."""
+    from farmcore.hosting import apply
+    from farmcore.hosting.inventory import DomainPolicy
+    from farmcore.hosting.plan import build_plan
+
+    stock = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    services = stock["services"]
+    optional = {name for name, service in services.items() if service.get("profiles")}
+    assert set(apply.SERVICES) == set(services) - optional == APPLIED_SERVICES
+    assert set(apply.OPTIONAL_SERVICES) == optional
+    limits = {"app": "FARMCORE_APP_", "database": "FARMCORE_DATABASE_"}
+    for name, role in apply.SERVICES.items():
+        assert services[name]["mem_limit"].startswith(f"${{{limits[role]}MEMORY"), name
+        assert services[name]["cpus"].startswith(f"${{{limits[role]}CPUS"), name
+
+    def mounted(names) -> set[str]:
+        sources = {
+            str(volume).split(":/")[0] for name in names for volume in services[name]["volumes"]
+        }
+        return {"backups" if source.startswith("${BACKUP_DIR") else source for source in sources}
+
+    assert set(apply.VOLUMES) == mounted(apply.SERVICES)
+    assert set(apply.OPTIONAL_VOLUMES) == mounted(optional) - set(apply.VOLUMES)
+    assert {*apply.VOLUMES, *apply.OPTIONAL_VOLUMES} == set(stock["volumes"])
+    planned = build_plan(REPO / "examples" / "fleet", DomainPolicy(test_domains=True))
+    for item in planned["installations"]:
+        prefix = item["compose_project"] + "_"
+        assert item["volumes"] == sorted(prefix + volume for volume in apply.VOLUMES)
+    # Whatever always runs and never exits by itself must be up for `ready`.
+    lasting = {name for name in apply.SERVICES if services[name]["restart"] != "no"}
+    assert {
+        name: "healthcheck" in services[name] for name in lasting - {"backup"}
+    } == apply.MUST_RUN
 
 
 def docker_failing_noisily(directory: Path, env_file: Path) -> dict[str, str]:
@@ -1302,7 +1465,7 @@ def test_interrupted_at_each_boundary_a_retry_converges_on_the_same_owned_instal
 
     killed = fleet.cli("apply", slug, env=docker_killing_the_cli(tmp_path, "before-app"))
     assert killed.returncode == -signal.SIGKILL, killed.stdout + killed.stderr
-    assert container(slug, "app") not in running(slug)
+    assert not {container(slug, "app"), container(slug, "worker")} & set(running(slug))
     assert "paused" in effects_setting(slug)
     identity = record_of(fleet, slug)["installation_id"]
 
@@ -1325,7 +1488,7 @@ def test_interrupted_at_each_boundary_a_retry_converges_on_the_same_owned_instal
     assert record_of(fleet, slug)["owner_id"] == owner
     assert receipt(done)["installation_id"] == identity
     assert "Kept across interruption" in in_app(slug, "farmcore", "farms", "list")
-    assert len(containers(slug)) == 4
+    assert len(containers(slug)) == len(APPLIED_SERVICES)
     project = f"farmcore-fleet-{slug}"
     assert (
         len(docker("network", "ls", "-q", "--filter", f"name={project}_default").stdout.split())
@@ -1495,7 +1658,7 @@ def stage_record(slug: str, stage: str) -> dict:
         effects_paused_once=True,
         installation_id="an-installation",
         release="0.1.0",
-        heads=["review_0001"],
+        heads=[HEAD],
         starting=False,
     )
     return record

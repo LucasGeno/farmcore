@@ -66,17 +66,24 @@ Run it from a checkout of the release you are deploying: `apply` uses that check
 `docker-compose.yml` and takes no other Compose file or override. Docker reaches it only as
 `docker` commands with structured arguments, and with Docker's own settings alone from your shell:
 a stray `POSTGRES_PASSWORD`, `COMPOSE_PROFILES` or `TELEGRAM_BOT_TOKEN` there changes nothing. It
-needs a Docker Compose that can parse the stock file; this was tested with 2.40.3.
+needs a Docker Compose that can parse the stock file; this was tested with 2.40.3 (2.17.3 cannot).
 
 `apply` starts the database, pauses external effects and reads that back, migrates, and only then
-starts the app, so an installation never runs unpaused, even if the apply is killed halfway. After that
-the setting is yours: a repeated apply reports what `farmcore effects` says and does not pause again.
-Telegram, the AI extractor and voice stay off, and the clock stays on replay; the generated env
-file sets none of them. `PUBLIC_BASE_URL` is `https://<domain>`. Routing, certificates and DNS are
+starts the app and the worker, so an installation never runs unpaused, even if the apply is killed
+halfway. After that the setting is yours: a repeated apply reports what `farmcore effects` says and does not pause again.
+Telegram, the AI extractor and voice stay off, no weather or field-lookup key is set, and the clock
+stays on replay; the generated env file sets none of them. The worker runs, but on a replay clock it
+plans no live work, and while effects are paused it sends nothing. `PUBLIC_BASE_URL` is `https://<domain>`. Routing, certificates and DNS are
 yours to set up; `apply` publishes the app on the declared binding and touches nothing else.
 
-Limits apply to each container: the app's to `app`, `migrate` and `backup`, the database's to `db`.
-The stock Compose file leaves them off unless set, so a self-hosted installation is unaffected.
+An installation runs the stock file's `db`, `migrate`, `app`, `worker` and `backup`. The services
+behind a Compose profile, `bot` and `openmeteo`, are never started, and a declaration cannot ask for
+them. One started by hand in the project is reported by `status` and refused by `apply`, as is a
+second worker (`--scale`) or the `openmeteo-data` volume.
+
+Limits apply to each container, not to their sum: the app's to `app`, `worker`, `migrate` and
+`backup`, the database's to `db`. So allow for the app's limits several times over on the host. The
+stock Compose file leaves them off unless set, so a self-hosted installation is unaffected.
 
 ### What it reports
 
@@ -92,10 +99,13 @@ if that line cannot be saved, the report says why in `receipt`, and a refusal's 
 | 1 | refused, on standard error | No Docker resource was started or changed; the message says why |
 | 3 | `not ready` or `not provisioned` | Provisioned or started as far as the problems say, including a file that could not be written once a volume may exist: what was made is kept; run `apply` again once fixed |
 
-`ready` needs all of this: the app and database running and healthy; `/health` on the binding
+`ready` needs all of this: the app and database running and healthy; the worker running, and not
+restarted by Docker after a crash in the last 30 seconds; `/health` on the binding
 answering with the saved installation id, release and Alembic heads and state `ok`; and each
 container having the declared image, limits, its own network alone and exactly the declared
-binding. Creation is not readiness. A healthy-looking answer that disagrees with the saved identity is `not ready`.
+binding. `/health` says nothing about the worker, and Docker has no health check for it: a worker
+that runs but is stuck still counts as running. `backup` is not part of `ready`: its image, limits and
+network are checked, not whether it runs or writes backups. Creation is not readiness. A healthy-looking answer that disagrees with the saved identity is `not ready`.
 
 ### Repeating, stopping and retrying
 

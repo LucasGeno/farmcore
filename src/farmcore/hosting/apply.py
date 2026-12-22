@@ -47,14 +47,26 @@ _MAX_DIAGNOSTIC_CHARACTERS = 2000
 _SECRET_VALUE = re.compile(rf"[A-Za-z0-9._~-]{{32,{MAX_SECRET_CHARACTERS}}}")
 OWNER_LABEL = "farmcore.fleet.owner"
 _COMPOSE_PROJECT = "com.docker.compose.project"
-# docker-compose.yml's named volumes, the claim first; and its services.
-_VOLUMES = ("pgdata", "whisper-cache", "backups")
-_SERVICES = "db|migrate|app|backup|bot"
+# Everything docker-compose.yml can start, which a test compares with that file. Applied: each
+# service, and the declared image and limits it runs with. Never applied: the services behind a
+# profile, which no declaration can ask for; one found in the project is refused or reported.
+SERVICES = {"db": "database", "migrate": "app", "app": "app", "worker": "app", "backup": "app"}
+OPTIONAL_SERVICES = ("bot", "openmeteo")
+# `ready` needs these up, and healthy where the stock file has a healthcheck (True). Not `backup`:
+# it is no part of serving the farm.
+MUST_RUN = {"app": True, "db": True, "worker": False}
+# Its named volumes, the claim first; and those only an optional service mounts.
+VOLUMES = ("pgdata", "whisper-cache", "backups")
+OPTIONAL_VOLUMES = ("openmeteo-data",)
+# A service without a healthcheck has to stay up this long after a crash to count as running:
+# Docker calls a container `running` each time it starts it again.
+_SETTLED_SECONDS = 30
 # Narrow on purpose: `.Config.Env` holds secrets and is never read.
 _CONTAINER_FACTS = (
     '{"name":{{json .Name}},"networks":{{json .NetworkSettings.Networks}},'
     '"ports":{{json .HostConfig.PortBindings}},"status":{{json .State.Status}},'
     '"health":{{json (index .State "Health")}},"image":{{json .Image}},'
+    '"restarts":{{json .RestartCount}},"started":{{json .State.StartedAt}},'
     '"memory":{{json .HostConfig.Memory}},"cpus":{{json .HostConfig.NanoCpus}},'
     '"service":{{json (index .Config.Labels "com.docker.compose.service")}}}'
 )
@@ -317,7 +329,7 @@ def _read_live(project: str) -> _Live:
                 name,
             )
         )
-        for name in (f"{project}_{volume}" for volume in _VOLUMES)
+        for name in (f"{project}_{volume}" for volume in (*VOLUMES, *OPTIONAL_VOLUMES))
         if name in listed
     }
     network_name = f"{project}_default"
@@ -339,7 +351,8 @@ def _read_live(project: str) -> _Live:
     by_name = _read(
         "ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}}", "--filter", f"name={project}-"
     )
-    own_name = re.compile(rf"{re.escape(project)}-(?:{_SERVICES})-(?:run-[0-9a-f]+|[0-9]+)")
+    services = "|".join((*SERVICES, *OPTIONAL_SERVICES))
+    own_name = re.compile(rf"{re.escape(project)}-(?:{services})-(?:run-[0-9a-f]+|[0-9]+)")
     found = set(by_label.split()) | {
         line.split()[0] for line in by_name.splitlines() if own_name.fullmatch(line.split()[1])
     }
@@ -382,7 +395,7 @@ def _ownership_problems(project: str, record: dict[str, Any] | None, live: _Live
     if problems or not record.get("claimed"):
         return problems
     missing = [
-        name for name in (f"{project}_{volume}" for volume in _VOLUMES) if name not in live.volumes
+        name for name in (f"{project}_{volume}" for volume in VOLUMES) if name not in live.volumes
     ]
     if live.network is None or live.network[0] != record["network_id"]:
         missing.append(f"{project}_default")
@@ -393,21 +406,22 @@ def _runtime_drift(declaration: Declaration, record: dict[str, Any], live: _Live
     """What the running configuration has that the declaration does not. Each of these can still
     answer /health correctly. A stopped container is fine: only its configuration is read here."""
     limits = declaration.limits
-    roles = {
-        "db": ("database", limits.database_memory_mib, limits.database_cpu_millis),
-        **{
-            service: ("app", limits.app_memory_mib, limits.app_cpu_millis)
-            for service in ("migrate", "app", "backup")
-        },
+    declared = {
+        "app": (limits.app_memory_mib, limits.app_cpu_millis),
+        "database": (limits.database_memory_mib, limits.database_cpu_millis),
     }
     network = f"{_project(declaration)}_default"
     binding = {"HostIp": declaration.binding.host, "HostPort": str(declaration.binding.port)}
     problems = []
     for facts in live.containers.values():
         service = facts["service"]
-        if service not in roles:
+        if service not in SERVICES:
+            # Never one of ours, so its ownership is refused too; this says what it is.
+            if service in OPTIONAL_SERVICES:
+                problems.append(f"drift: {service} is an optional service the fleet does not run")
             continue
-        role, memory_mib, cpu_millis = roles[service]
+        role = SERVICES[service]
+        memory_mib, cpu_millis = declared[role]
         if facts["image"] != record.get("images", {}).get(role):
             problems.append(f"drift: {service} runs another image than was declared")
         if facts["memory"] != memory_mib * 1024 * 1024 or facts["cpus"] != cpu_millis * 1_000_000:
@@ -463,7 +477,7 @@ def _create_owned(project: str, record: dict[str, Any], paths: _Paths) -> None:
     volume's creation time is saved at once: from then on it, not a label, tells a replacement."""
     owner_label = f"{OWNER_LABEL}={record['owner_id']}"
     project_label = f"{_COMPOSE_PROJECT}={project}"
-    for volume in _VOLUMES:
+    for volume in VOLUMES:
         name = f"{project}_{volume}"
         created = _docker(
             "volume", "create", "--label", owner_label, "--label", project_label,
@@ -529,9 +543,18 @@ def identity_problems(saved: dict[str, Any], health: tuple[int, Any] | None) -> 
     return problems
 
 
+def _keeps_restarting(facts: dict[str, Any]) -> bool:
+    """Docker restarted it after it exited, and only just now. By the daemon's clock: its host may
+    be another machine. A crash it has since recovered from is no problem."""
+    if not facts["restarts"]:
+        return False
+    now = datetime.fromisoformat(_read("info", "-f", "{{.SystemTime}}").strip())
+    return (now - datetime.fromisoformat(facts["started"])).total_seconds() < _SETTLED_SECONDS
+
+
 def _container_problems(declaration: Declaration, record: dict[str, Any], live: _Live) -> list[str]:
     problems = _runtime_drift(declaration, record, live)
-    for service in ("app", "db"):
+    for service, has_healthcheck in MUST_RUN.items():
         running = [
             facts
             for facts in live.containers.values()
@@ -539,8 +562,11 @@ def _container_problems(declaration: Declaration, record: dict[str, Any], live: 
         ]
         if not running:
             problems.append(f"{service} is not running")
-        elif (running[0]["health"] or {}).get("Status") != "healthy":
-            problems.append(f"{service} is not healthy")
+        elif has_healthcheck:
+            if (running[0]["health"] or {}).get("Status") != "healthy":
+                problems.append(f"{service} is not healthy")
+        elif _keeps_restarting(running[0]):
+            problems.append(f"{service} keeps restarting")
     return problems
 
 
@@ -583,9 +609,9 @@ def _start(
     declaration: Declaration, paths: _Paths, saved: dict[str, Any], hidden: tuple[str, ...]
 ) -> None:
     """Containers made, and their ids saved, before any of them starts. Then the database, effects
-    paused and read back, the schema; only then the app, so an interrupted first run can never leave
-    an unpaused app. Pausing stops once confirmed: after
-    that the setting is the operator's, and a repeated apply reports it instead."""
+    paused and read back, the schema; only then the app and the worker, which sends what the app
+    queued, so an interrupted first run can never leave either unpaused. Pausing stops once
+    confirmed: after that the setting is the operator's, and a repeated apply reports it instead."""
     compose = _Compose(declaration, paths, hidden)
     start = ("--no-build", "--pull", "never")
     saved["starting"] = True
@@ -596,7 +622,8 @@ def _start(
         item
         for item, facts in _read_live(project).containers.items()
         # Compose has just made or kept these names, which the daemon gives to one container only.
-        if facts["name"] == f"/{project}-{facts['service']}-1"
+        # An optional service is never among what it makes here.
+        if facts["service"] in SERVICES and facts["name"] == f"/{project}-{facts['service']}-1"
     )
     _write_private(paths.record, json.dumps(saved, indent=2))
     compose("database start", "up", "-d", *start, "--wait", "--wait-timeout", "120", "db")
@@ -718,7 +745,7 @@ def _read_record(paths: _Paths, declaration: Declaration) -> dict[str, Any] | No
         raise Refused("ownership.json names another installation; fix or restore it")
     if record["claimed"] and not (
         record.get("network_id")
-        and set(record.get("volumes", {})) >= {f"{record['project']}_{name}" for name in _VOLUMES}
+        and set(record.get("volumes", {})) >= {f"{record['project']}_{name}" for name in VOLUMES}
     ):
         raise Refused(
             "ownership.json is claimed without its volumes and network; fix or restore it"
