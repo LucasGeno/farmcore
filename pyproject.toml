@@ -26,7 +26,7 @@ dependencies = [
     "timezonefinder>=9.2.0",
     "procrastinate==3.12.0",
     "packaging>=24",
-    "mcp==2.3.0",
+    "mcp==2.4.1",
     "jsonschema>=4.20",
     "pyogrio==0.13.0",
     "defusedxml==0.7.1",
