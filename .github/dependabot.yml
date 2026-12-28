@@ -4,10 +4,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      dev-deps:
+        dependency-type: development
+        update-types: ["minor", "patch"]
+      prod-patch:
+        dependency-type: production
+        update-types: ["patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /
     schedule:
