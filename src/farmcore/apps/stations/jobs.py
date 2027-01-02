@@ -4,7 +4,10 @@ Each run stores the CSV rows with `ts <= ctx.now + 73 h` (`INGEST_HORIZON`: the 
 forecast plus the hour the advisor window's rain lookahead reads past it) that are newer than the
 latest observation the farm holds in the normalised schema (so a re-run adds nothing, a later step
 adds only newer hours, and an installation that held only legacy rows fills the normalised schema
-on its next run), through `provider.store_hours` (legacy rows and the normalised schema). It then
+on its next run), through `provider.store_hours` (legacy rows and the normalised schema). In
+replay, "holds" means known at `ctx.now`, as every read is: after the clock is stepped back (or the
+demo reset) before the run that fetched some hours, they are read again and known from the new now
+on. It then
 writes the health into the station's `props`: `last_ts`, `rows` (stored observations),
 `nulls_skipped` (null cells up to `last_ts`), `last_run` (clock time) and `file`. The health counts
 only rows with `ts <= ctx.now + 73 h`, so stepping the clock back never shows hours stored by a
@@ -66,7 +69,7 @@ def ingest_meteofrance(ctx: JobContext) -> None:
     if isinstance(get_clock(ctx.session, ctx.settings), LiveClock):
         tasks.enqueue_due(ctx.session, JOB_NAME, INTERVAL, [farm.id])
         return
-    _ingest(ctx.session, ctx.settings, farm.id, ctx.now)
+    _ingest(ctx.session, ctx.settings, farm.id, ctx.now, replay=True)
 
 
 def ingest_live(ctx: tasks.TaskContext) -> None:
@@ -76,7 +79,9 @@ def ingest_live(ctx: tasks.TaskContext) -> None:
             _ingest(session, ctx.settings, ctx.farm_id, get_clock(session, ctx.settings).now())
 
 
-def _ingest(session: Session, settings: Settings, farm_id: int, now: datetime) -> None:
+def _ingest(
+    session: Session, settings: Settings, farm_id: int, now: datetime, *, replay: bool = False
+) -> None:
     repo = repo_for_job(session, farm_id, JOB_NAME)
     station = service.station_for_farm(repo)
     if station is None:
@@ -100,9 +105,9 @@ def _ingest(session: Session, settings: Settings, farm_id: int, now: datetime) -
         session.flush()
         return
     hours = connector.read_hours(path)
-    latest = service.latest_reading(repo, station.id)
+    latest = service.latest_reading(repo, station.id, as_of=now if replay else None)
     new = [h for h in hours if h.ts <= until and (latest is None or h.ts > latest)]
-    provider.store_hours(session, station, new, now)
+    provider.store_hours(session, station, new, now, replay=replay)
 
     last_ts = stored(func.max(Observation.ts))
     nulls = sum(

@@ -10,11 +10,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
-from farmcore.apps.stations import connector, service
+from farmcore.apps.stations import connector, provider, service
 from farmcore.apps.stations.jobs import ingest_meteofrance
 from farmcore.core.access import repo_for_job
 from farmcore.core.manifest import JobContext
 from farmcore.core.models.canonical import AccessLog, Asset, Observation
+from farmcore.core.models.weather import WeatherObservation, WeatherReceipt
 from tests.apps.stations.synth import FILE, hourly, write_csv
 
 # Replay now 2024-04-10 06:00 Europe/Paris (CEST) = 04:00 UTC.
@@ -180,3 +181,87 @@ def test_an_installation_holding_only_legacy_rows_fills_the_normalised_schema_on
     rows = service.load_hourly(repo, station.id, START, HORIZON)
     assert (rows[0]["ts"], rows[-1]["ts"], len(rows)) == (START, HORIZON, 126)
     assert len(_obs(session)) == 126 * 4  # the legacy rows are the same hours, not doubled
+
+
+def _known(session, as_of: datetime) -> list[datetime]:
+    """The reading hours the farm knows at `as_of`, over the whole file."""
+    station = _station(session)
+    repo = repo_for_job(session, station.farm_id, "test")
+    rows = service.load_hourly(repo, station.id, START, START + timedelta(days=60), as_of=as_of)
+    return [r["ts"] for r in rows]
+
+
+def _span(start: datetime, end: datetime) -> list[datetime]:
+    return [start + timedelta(hours=i) for i in range(int((end - start) / timedelta(hours=1)) + 1)]
+
+
+def test_stepping_back_before_the_first_ingest_knows_the_hours_of_the_new_now(
+    session, seeded, ctx_at, tmp_path
+):
+    seeded()
+    write_csv(tmp_path, hourly(START, 240))
+    far = START + timedelta(hours=239)
+    ingest_meteofrance(ctx_at(far))  # the first ingest ever is at a later replay time
+    stored = session.scalar(select(func.count()).select_from(WeatherObservation))
+    assert _known(session, NOW) == []  # the state a broken installation is in
+
+    ingest_meteofrance(ctx_at(NOW))  # step back (or demo reset)
+
+    assert _known(session, NOW) == _span(START, HORIZON)
+    # As-of reads stay as-of: nothing fetched only at `far`, nothing before the new fetch.
+    assert _known(session, NOW - timedelta(seconds=1)) == []
+    assert _known(session, far) == _span(START, far)
+
+    earlier = NOW - timedelta(days=1)
+    ingest_meteofrance(ctx_at(earlier))  # back again, past the receipt of the first step back
+    assert _known(session, earlier) == _span(START, HORIZON - timedelta(days=1))
+    assert _known(session, NOW) == _span(START, HORIZON)
+    assert session.scalar(select(func.count()).select_from(WeatherObservation)) == stored
+
+
+def test_stepping_back_between_two_ingests_knows_the_whole_replay_forecast(
+    session, seeded, ctx_at, tmp_path
+):
+    seeded()
+    write_csv(tmp_path, hourly(START, 240))
+    ingest_meteofrance(ctx_at(NOW))
+    ingest_meteofrance(ctx_at(START + timedelta(hours=239)))
+
+    between = NOW + timedelta(days=1)
+    ingest_meteofrance(ctx_at(between))
+
+    assert _known(session, NOW) == _span(START, HORIZON)
+    assert _known(session, between) == _span(START, HORIZON + timedelta(days=1))
+
+
+def test_stepping_back_over_a_file_read_whole_both_times_knows_its_hours(
+    session, seeded, ctx_at, tmp_path
+):
+    # The same hours are the same payload, so the receipt already held (fetched later) is theirs.
+    seeded()
+    write_csv(tmp_path, hourly(START, 24))
+    ingest_meteofrance(ctx_at(NOW + timedelta(days=5)))
+
+    ingest_meteofrance(ctx_at(NOW))
+
+    assert _known(session, NOW) == _span(START, START + timedelta(hours=23))
+    assert _known(session, NOW - timedelta(seconds=1)) == []
+
+
+def test_stepping_back_leaves_what_another_dataset_fetched_later(session, seeded, ctx_at, tmp_path):
+    seeded()
+    write_csv(tmp_path, hourly(START, 240))
+    station = _station(session)
+    other = connector.Hour(START, {**dict.fromkeys(connector.VARIABLES), "t_c": 3.0})
+    station.props = {**station.props, "file": "another.csv"}
+    provider.store_hours(session, station, [other], NOW + timedelta(days=5))
+    station.props = {**station.props, "file": FILE}
+
+    ingest_meteofrance(ctx_at(NOW))
+
+    held = session.execute(
+        select(WeatherObservation.value, WeatherReceipt.fetched_at)
+        .join(WeatherReceipt, WeatherReceipt.id == WeatherObservation.receipt_id)
+        .where(WeatherReceipt.dataset == "another.csv")
+    ).all()
+    assert held == [(3, NOW + timedelta(days=5))]
