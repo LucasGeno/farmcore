@@ -109,6 +109,8 @@ database, a small core and installable apps, in the style of Odoo.
   share page read through `store.held`, which hides the provisional value once a final one is
   visible as of the read time, so an earlier replay still reads what was known then. A write of a key another farm's receipt already holds is
   refused, never dropped.
+  A replay stepped back before a station ingest reads those hours again: their rows move to the
+  earlier receipt (`store.reread`), so each value is known from its earliest read on.
   Daily reference evapotranspiration (`core/weather/et0.py`, `farmcore et0`) takes an official
   value for the grid cell holding the point (Météo-France's daily ETP grid, imported with
   `farmcore weather-meteofrance import-etp`), else FAO-56 Penman-Monteith (`pyet`) from the

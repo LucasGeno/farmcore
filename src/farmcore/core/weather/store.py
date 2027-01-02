@@ -21,6 +21,8 @@
   then, a provisional value hidden once a final one for the same station, variable and period
   is among them. Current reads and as-of replay are the same read.
 - `receive`: a provider's `Fetched` through all of the above.
+- `reread`: a replay stepped back reads again, at an earlier time, hours it already holds: they
+  are known from then on.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -287,6 +289,37 @@ def held(
     (`ScopedRepository.held_observations`), so a grant view reads it from the receipts it may
     read only."""
     return repo.held_observations(*where, as_of=as_of, scope=scope, order_by=order_by, limit=limit)
+
+
+def reread(
+    session: Session, receipt: WeatherReceipt, at: datetime, start: datetime, end: datetime
+) -> None:
+    """Replay only: `receipt` is a response read at `at` that covers `start <= period_end <= end`.
+    The values of those periods held through a later receipt of the same request (the clock was
+    stepped back) move to `receipt`, so a read as of `at` knows them; the unique key allows no
+    second row. Values keep their IDs and later receipts their other periods, so what was
+    fetched only later stays unknown at `at`. A `receipt` that is itself the later one (the same
+    payload, `record_receipt`) was fetched at `at` already."""
+    if receipt.fetched_at > at:
+        receipt.fetched_at = at
+        session.flush()
+    later = select(WeatherReceipt.id).where(
+        WeatherReceipt.provider == receipt.provider,
+        WeatherReceipt.dataset == receipt.dataset,
+        WeatherReceipt.farm_id.is_not_distinct_from(receipt.farm_id),
+        WeatherReceipt.request["params"] == receipt.request["params"],
+        WeatherReceipt.fetched_at > at,
+    )
+    session.execute(
+        update(WeatherObservation)
+        .where(
+            WeatherObservation.receipt_id.in_(later),
+            WeatherObservation.period_end >= start,
+            WeatherObservation.period_end <= end,
+        )
+        .values(receipt_id=receipt.id)
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 def store_forecast(

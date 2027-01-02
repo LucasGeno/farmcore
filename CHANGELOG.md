@@ -4,6 +4,11 @@ Notable changes for operators and app authors. Newest first.
 
 ## Unreleased
 
+- Stepping the replay clock back, or resetting the demo, to before the first station ingest no
+  longer leaves the station with no readings and every parcel at "Assessment unavailable: missing
+  hourly observations". The ingest now reads those hours again at the new time. An installation
+  already in that state recovers at its next demo reset or clock step that runs the ingest. Live
+  mode is unchanged.
 - PyAV 19.0.2 (was 19.0.1, withdrawn from PyPI). Some audio files with an unusual channel layout,
   such as 7.1 AIFF, crashed the whole process while being decoded. Ordinary voice notes were not
   affected.

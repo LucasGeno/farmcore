@@ -40,7 +40,7 @@ from farmcore.core.weather.contract import (
     Tier,
     TimeRange,
 )
-from farmcore.core.weather.store import receive
+from farmcore.core.weather.store import receive, reread
 from farmcore.core.weather.variables import BY_LEGACY
 from farmcore.settings import Settings
 
@@ -159,19 +159,27 @@ def station_of(session: Session, asset: Asset) -> Station:
 
 
 def store_hours(
-    session: Session, asset: Asset, hours: Sequence[connector.Hour], at: datetime
+    session: Session,
+    asset: Asset,
+    hours: Sequence[connector.Hour],
+    at: datetime,
+    *,
+    replay: bool = False,
 ) -> None:
     """Store `hours` read at clock time `at` for the station `asset`: legacy rows, then the
-    normalised receipt and observations, owned by the asset's farm."""
+    normalised receipt and observations, owned by the asset's farm. In `replay`, hours already
+    held from a later clock time are known from `at` on (`reread`)."""
     if not hours:
         return
     station = station_of(session, asset)  # refuses before anything is written
     connector.upsert(session, asset.id, connector.observations(hours))
     file = (asset.props or {}).get("file", connector.FILE)
-    receive(
+    receipt = receive(
         session,
         MeteoFranceReplay(Path(), file),
         fetched(hours, file, station.provider_station_id, at),
         station=station,
         farm_id=asset.farm_id,
     )
+    if replay:
+        reread(session, receipt, at, min(h.ts for h in hours), max(h.ts for h in hours))
